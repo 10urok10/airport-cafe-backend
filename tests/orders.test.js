@@ -1,0 +1,209 @@
+const request = require('supertest');
+const { Role } = require('@prisma/client');
+const app = require('../src/app');
+const prisma = require('../src/lib/prisma');
+const { useCleanDatabase } = require('./helpers/lifecycle');
+const { createUser, createIngredient, createProductWithRecipe } = require('./helpers/fixtures');
+
+useCleanDatabase();
+
+// Her testten once ayni temel kurulumu (barista + kahve + sut + latte
+// recetesi) tekrar kurmamak icin ortak bir yardimci fonksiyon.
+async function setupCafe() {
+  const barista = await createUser({ name: 'Barista', role: Role.BARISTA, pin: '2222' });
+  const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100, minStockThreshold: 10 });
+  const milk = await createIngredient({ name: 'Sut', unit: 'ml', stockQuantity: 500, minStockThreshold: 50 });
+  const latte = await createProductWithRecipe({
+    name: 'Latte',
+    price: 65,
+    recipe: [
+      { ingredientId: coffee.id, usageAmount: 18 },
+      { ingredientId: milk.id, usageAmount: 200 },
+    ],
+  });
+
+  const loginRes = await request(app).post('/auth/login').send({ pinCode: '2222' });
+  const token = loginRes.body.token;
+
+  return { barista, coffee, milk, latte, token };
+}
+
+describe('POST /orders', () => {
+  test('gecerli siparis 201 doner, fatura tutari dogru hesaplanir, stok duser', async () => {
+    const { coffee, milk, latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 2 }] });
+
+    expect(res.status).toBe(201);
+    expect(res.body.order.invoice.totalAmount).toBe('130'); // 65 * 2
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    const updatedMilk = await prisma.ingredient.findUnique({ where: { id: milk.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('64'); // 100 - 18*2
+    expect(updatedMilk.stockQuantity.toString()).toBe('100'); // 500 - 200*2
+  });
+
+  test('Bearer token olmadan 401 doner', async () => {
+    const { latte } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+
+    expect(res.status).toBe(401);
+  });
+
+  test('yetersiz stokta 400 doner ve HICBIR SEY veritabanina yazilmaz (rollback)', async () => {
+    const { coffee, latte, token } = await setupCafe();
+
+    // 18g * 100 adet = 1800g gerekir, ama stokta sadece 100g var.
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 100 }] });
+
+    expect(res.status).toBe(400);
+
+    const orderCount = await prisma.order.count();
+    expect(orderCount).toBe(0);
+
+    const stillCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    expect(stillCoffee.stockQuantity.toString()).toBe('100'); // hic degismedi
+  });
+
+  test('ayni idempotencyKey ile ikinci istek yeni siparis olusturmaz, stogu ikinci kez dusurmez', async () => {
+    const { coffee, latte, token } = await setupCafe();
+    const payload = {
+      tableNumber: 1,
+      paymentMethod: 'CASH',
+      idempotencyKey: 'test-key-abc',
+      items: [{ productId: latte.id, quantity: 1 }],
+    };
+
+    const first = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send(payload);
+    const second = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send(payload);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(200);
+    expect(second.body.replayed).toBe(true);
+    expect(second.body.order.id).toBe(first.body.order.id);
+
+    expect(await prisma.order.count()).toBe(1);
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('82'); // 100 - 18, sadece BIR kez
+  });
+
+  test('pasif (isActive=false) urune siparis verilemez', async () => {
+    const { token, coffee, milk } = await setupCafe();
+    const inactiveProduct = await createProductWithRecipe({
+      name: 'Kaldirilan Urun',
+      price: 40,
+      isActive: false,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 5 }, { ingredientId: milk.id, usageAmount: 5 }],
+    });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: inactiveProduct.id, quantity: 1 }] });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('siparisi olusturan kisi token uzerinden belirlenir, body ile degistirilemez', async () => {
+    const { barista, latte, token } = await setupCafe();
+    const someoneElseId = barista.id + 999; // var olmayan/baska bir kullanici
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        tableNumber: 1,
+        paymentMethod: 'CASH',
+        createdById: someoneElseId, // gonderilse bile yok sayilmali
+        items: [{ productId: latte.id, quantity: 1 }],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.order.createdById).toBe(barista.id);
+  });
+});
+
+describe('GET /orders', () => {
+  test('siparisleri en yeniden eskiye siralar', async () => {
+    const { latte, token } = await setupCafe();
+    await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 2, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+
+    const res = await request(app).get('/orders').set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.orders).toHaveLength(2);
+    expect(res.body.orders[0].tableNumber).toBe(2); // en son olusturulan once gelir
+  });
+
+  test('status filtresi dogru calisir', async () => {
+    const { latte, token } = await setupCafe();
+    const created = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    await request(app).patch(`/orders/${created.body.order.id}/status`).set('Authorization', `Bearer ${token}`).send({ status: 'PREPARING' });
+
+    const preparing = await request(app).get('/orders?status=PREPARING').set('Authorization', `Bearer ${token}`);
+    expect(preparing.body.orders).toHaveLength(1);
+
+    const completed = await request(app).get('/orders?status=COMPLETED').set('Authorization', `Bearer ${token}`);
+    expect(completed.body.orders).toHaveLength(0);
+  });
+
+  test('gecersiz status filtresi 400 doner', async () => {
+    const { token } = await setupCafe();
+    const res = await request(app).get('/orders?status=FOO').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(400);
+  });
+
+  test('take parametresi sonuc sayisini sinirlar, total gercek sayiyi verir', async () => {
+    const { latte, milk, token } = await setupCafe();
+    // setupCafe() sadece 500ml sut ile kuruyor (500/200=2 siparise yeter).
+    // 3 basarili siparis icin stogu once yeterli seviyeye cikariyoruz.
+    await request(app)
+      .post(`/ingredients/${milk.id}/stock-adjustments`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ changeAmount: 1000, reason: 'RESTOCK' });
+
+    for (let i = 1; i <= 3; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: i, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    }
+
+    const res = await request(app).get('/orders?take=2').set('Authorization', `Bearer ${token}`);
+
+    expect(res.body.orders).toHaveLength(2);
+    expect(res.body.total).toBe(3);
+  });
+
+  test('token olmadan 401 doner', async () => {
+    const res = await request(app).get('/orders');
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('GET /orders/:id', () => {
+  test('var olan siparisi doner', async () => {
+    const { latte, token } = await setupCafe();
+    const created = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+
+    const res = await request(app).get(`/orders/${created.body.order.id}`).set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.order.id).toBe(created.body.order.id);
+  });
+
+  test('olmayan siparis icin 404 doner', async () => {
+    const { token } = await setupCafe();
+    const res = await request(app).get('/orders/999999').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(404);
+  });
+});

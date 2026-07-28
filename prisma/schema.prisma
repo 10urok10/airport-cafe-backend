@@ -1,0 +1,149 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  BARISTA
+}
+
+enum OrderStatus {
+  PENDING
+  PREPARING
+  COMPLETED
+  CANCELLED
+}
+
+enum StockReason {
+  SALE
+  RESTOCK
+  WASTE
+  MANUAL_ADJUSTMENT
+  INITIAL_STOCK
+  CANCELLATION_REVERSAL
+}
+
+enum InvoiceStatus {
+  PAID
+  REFUNDED
+}
+
+model User {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  role      Role
+  pinCode   String   @map("pin_code")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  ordersCreated   Order[]   @relation("OrderCreatedBy")
+  invoicesHandled Invoice[] @relation("InvoiceProcessedBy")
+
+  @@map("users")
+}
+
+model Product {
+  id       Int     @id @default(autoincrement())
+  name     String  @unique
+  price    Decimal @db.Decimal(10, 2)
+  category String
+  isActive Boolean @default(true) @map("is_active")
+
+  ingredients ProductIngredient[]
+  orderItems  OrderItem[]
+
+  @@map("products")
+}
+
+model Ingredient {
+  id                Int     @id @default(autoincrement())
+  name              String  @unique
+  unit              String
+  stockQuantity     Decimal @db.Decimal(10, 3) @map("stock_quantity")
+  minStockThreshold Decimal @db.Decimal(10, 3) @map("min_stock_threshold")
+  costPerUnit       Decimal @default(0) @db.Decimal(10, 4) @map("cost_per_unit")
+
+  productLinks      ProductIngredient[]
+  stockTransactions StockTransaction[]
+
+  @@map("ingredients")
+}
+
+model ProductIngredient {
+  productId    Int     @map("product_id")
+  ingredientId Int     @map("ingredient_id")
+  usageAmount  Decimal @db.Decimal(10, 3) @map("usage_amount")
+
+  product    Product    @relation(fields: [productId], references: [id])
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+
+  @@id([productId, ingredientId])
+  @@map("product_ingredients")
+}
+
+model Order {
+  id             Int         @id @default(autoincrement())
+  tableNumber    Int         @map("table_number")
+  status         OrderStatus @default(PENDING)
+  idempotencyKey String?     @unique @map("idempotency_key")
+  createdById    Int         @map("created_by_id")
+  createdAt      DateTime    @default(now()) @map("created_at")
+
+  createdBy User        @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  items     OrderItem[]
+  invoice   Invoice?
+
+  @@index([createdById])
+  @@map("orders")
+}
+
+model OrderItem {
+  id        Int     @id @default(autoincrement())
+  orderId   Int     @map("order_id")
+  productId Int     @map("product_id")
+  quantity  Int
+  unitPrice Decimal @db.Decimal(10, 2) @map("unit_price")
+
+  order   Order   @relation(fields: [orderId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+model Invoice {
+  id            Int           @id @default(autoincrement())
+  orderId       Int           @unique @map("order_id")
+  totalAmount   Decimal       @db.Decimal(10, 2) @map("total_amount")
+  status        InvoiceStatus @default(PAID)
+  taxRate       Decimal       @default(0) @db.Decimal(5, 2) @map("tax_rate")
+  discount      Decimal       @default(0) @db.Decimal(10, 2)
+  processedById Int           @map("processed_by_id")
+  paymentMethod String        @map("payment_method")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  order       Order @relation(fields: [orderId], references: [id])
+  processedBy User  @relation("InvoiceProcessedBy", fields: [processedById], references: [id])
+
+  @@map("invoices")
+}
+
+model StockTransaction {
+  id           Int         @id @default(autoincrement())
+  ingredientId Int         @map("ingredient_id")
+  changeAmount Decimal     @db.Decimal(10, 3) @map("change_amount")
+  reason       StockReason
+  createdAt    DateTime    @default(now()) @map("created_at")
+
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+
+  @@index([ingredientId])
+  @@map("stock_transactions")
+}
