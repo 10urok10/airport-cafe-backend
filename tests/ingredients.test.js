@@ -25,6 +25,87 @@ async function loginAs(role, pin) {
   return res.body.token;
 }
 
+describe('POST /ingredients', () => {
+  test('ADMIN yeni malzeme olusturabilir, varsayilanlar dogru uygulanir', async () => {
+    const token = await loginAs(Role.ADMIN, '1111');
+
+    const res = await request(app)
+      .post('/ingredients')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Vanilya Surubu', unit: 'ml', stockQuantity: 500 });
+
+    expect(res.status).toBe(201);
+    expect(res.body.ingredient.name).toBe('Vanilya Surubu');
+    expect(res.body.ingredient.stockQuantity).toBe('500');
+    expect(res.body.ingredient.minStockThreshold).toBe('0'); // verilmedi, varsayilan
+    expect(res.body.ingredient.costPerUnit).toBe('0'); // verilmedi, varsayilan
+  });
+
+  test('baslangic stogu sifirdan buyukse INITIAL_STOCK olarak loglanir', async () => {
+    const token = await loginAs(Role.ADMIN, '2222');
+
+    const res = await request(app)
+      .post('/ingredients')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Karamel Surubu', unit: 'ml', stockQuantity: 750, costPerUnit: 0.5 });
+
+    const tx = await prisma.stockTransaction.findFirst({ where: { ingredientId: res.body.ingredient.id } });
+    expect(tx.reason).toBe('INITIAL_STOCK');
+    expect(tx.changeAmount.toString()).toBe('750');
+  });
+
+  test('baslangic stogu 0 ise hic StockTransaction olusmaz', async () => {
+    const token = await loginAs(Role.ADMIN, '3333');
+
+    const res = await request(app)
+      .post('/ingredients')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Yeni Malzeme (henuz stoksuz)', unit: 'g', stockQuantity: 0 });
+
+    const tx = await prisma.stockTransaction.findFirst({ where: { ingredientId: res.body.ingredient.id } });
+    expect(tx).toBeNull();
+  });
+
+  test('BARISTA 403 alir', async () => {
+    const token = await loginAs(Role.BARISTA, '4444');
+
+    const res = await request(app)
+      .post('/ingredients')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Test', unit: 'g', stockQuantity: 100 });
+
+    expect(res.status).toBe(403);
+  });
+
+  test('negatif stockQuantity ile 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '5555');
+
+    const res = await request(app)
+      .post('/ingredients')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Test', unit: 'g', stockQuantity: -10 });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('ayni isimde malzeme varsa 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '6666');
+    await createIngredient({ name: 'Ayni Isim', unit: 'g', stockQuantity: 10 });
+
+    const res = await request(app)
+      .post('/ingredients')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Ayni Isim', unit: 'ml', stockQuantity: 20 });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('token olmadan 401 doner', async () => {
+    const res = await request(app).post('/ingredients').send({ name: 'Test', unit: 'g', stockQuantity: 10 });
+    expect(res.status).toBe(401);
+  });
+});
+
 describe('GET /ingredients', () => {
   test('isLowStock, stok esigin altindaysa true doner', async () => {
     const { token, ingredient } = await setupStaffAndIngredient(50, 100);

@@ -28,6 +28,70 @@ const listIngredients = asyncHandler(async (req, res) => {
   return res.status(200).json({ ingredients: result });
 });
 
+// Yepyeni bir malzeme tanimlar. Baslangic stogu sifirdan buyukse, bunu
+// StockReason.INITIAL_STOCK ile Stock_Transactions'a da logluyoruz -
+// boylece bir malzemenin sahip oldugu HER birim stok, "nereden geldigi"
+// izlenebilir bir audit kaydina sahip olur (satin alma/tedarikci teslimati
+// disinda, ilk kurulumda girilen stok da bir istisna olmasin diye).
+const createIngredient = asyncHandler(async (req, res) => {
+  const { name, unit, stockQuantity, minStockThreshold, costPerUnit } = req.body;
+
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw new AppError('name gerekli.', 400);
+  }
+  if (typeof unit !== 'string' || unit.trim() === '') {
+    throw new AppError('unit gerekli.', 400);
+  }
+  if (typeof stockQuantity !== 'number' || !Number.isFinite(stockQuantity) || stockQuantity < 0) {
+    throw new AppError('stockQuantity negatif olmayan bir sayi olmali.', 400);
+  }
+  if (
+    minStockThreshold !== undefined &&
+    (typeof minStockThreshold !== 'number' || !Number.isFinite(minStockThreshold) || minStockThreshold < 0)
+  ) {
+    throw new AppError('minStockThreshold negatif olmayan bir sayi olmali.', 400);
+  }
+  if (
+    costPerUnit !== undefined &&
+    (typeof costPerUnit !== 'number' || !Number.isFinite(costPerUnit) || costPerUnit < 0)
+  ) {
+    throw new AppError('costPerUnit negatif olmayan bir sayi olmali.', 400);
+  }
+
+  try {
+    const ingredient = await prisma.$transaction(async (tx) => {
+      const created = await tx.ingredient.create({
+        data: {
+          name: name.trim(),
+          unit: unit.trim(),
+          stockQuantity: new Prisma.Decimal(stockQuantity),
+          minStockThreshold: new Prisma.Decimal(minStockThreshold ?? 0),
+          costPerUnit: new Prisma.Decimal(costPerUnit ?? 0),
+        },
+      });
+
+      if (new Prisma.Decimal(stockQuantity).greaterThan(0)) {
+        await tx.stockTransaction.create({
+          data: {
+            ingredientId: created.id,
+            changeAmount: created.stockQuantity,
+            reason: StockReason.INITIAL_STOCK,
+          },
+        });
+      }
+
+      return created;
+    });
+
+    return res.status(201).json({ ingredient });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      throw new AppError(`"${name}" isimli bir malzeme zaten var.`, 400);
+    }
+    throw err;
+  }
+});
+
 const createStockAdjustment = asyncHandler(async (req, res) => {
   const ingredientId = Number(req.params.id);
   const { changeAmount, reason } = req.body;
@@ -140,4 +204,4 @@ const updateIngredient = asyncHandler(async (req, res) => {
   }
 });
 
-module.exports = { listIngredients, createStockAdjustment, updateIngredient };
+module.exports = { listIngredients, createIngredient, createStockAdjustment, updateIngredient };
