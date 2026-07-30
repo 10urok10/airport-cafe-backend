@@ -34,7 +34,6 @@ async function createProductWithRecipe({ name, price, category = 'Test', recipe 
 // now() olur, "dunku siparis" gibi bir senaryo baska turlu kurulamaz.
 async function createOrderWithInvoice({
   createdById,
-  tableNumber,
   status = 'PENDING',
   invoiceStatus = 'PAID',
   paymentMethod = 'CASH',
@@ -44,7 +43,6 @@ async function createOrderWithInvoice({
 }) {
   const order = await prisma.order.create({
     data: {
-      tableNumber,
       createdById,
       status,
       createdAt,

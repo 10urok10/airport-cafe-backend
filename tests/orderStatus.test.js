@@ -26,7 +26,7 @@ async function setupCafeWithOrder(itemQuantity = 1) {
   const orderRes = await request(app)
     .post('/orders')
     .set('Authorization', `Bearer ${token}`)
-    .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: itemQuantity }] });
+    .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: itemQuantity }] });
 
   return { token, coffee, milk, orderId: orderRes.body.order.id };
 }

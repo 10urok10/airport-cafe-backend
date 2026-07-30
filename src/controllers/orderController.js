@@ -21,11 +21,8 @@ const ALLOWED_TRANSITIONS = {
 class IdempotencyConflictError extends Error {}
 
 function validateOrderPayload(body) {
-  const { tableNumber, paymentMethod, items, taxRate, discount, idempotencyKey } = body;
+  const { paymentMethod, items, taxRate, discount, idempotencyKey } = body;
 
-  if (!isValidPositiveInt(tableNumber)) {
-    throw new AppError('Gecerli bir tableNumber (pozitif tam sayi) gerekli.', 400);
-  }
   if (typeof paymentMethod !== 'string' || paymentMethod.trim() === '') {
     throw new AppError('paymentMethod gerekli.', 400);
   }
@@ -62,7 +59,7 @@ function findExistingOrderByIdempotencyKey(idempotencyKey) {
 const createOrder = asyncHandler(async (req, res) => {
   validateOrderPayload(req.body);
 
-  const { tableNumber, paymentMethod, taxRate = 0, discount = 0, idempotencyKey, items } = req.body;
+  const { paymentMethod, taxRate = 0, discount = 0, idempotencyKey, items } = req.body;
 
   // Siparisi olusturan VE odemeyi isleyen kisi, artik body'den degil,
   // authMiddleware'in token'dan cozup req.user'a yazdigi kimlikten okunur.
@@ -129,7 +126,6 @@ const createOrder = asyncHandler(async (req, res) => {
       try {
         createdOrder = await tx.order.create({
           data: {
-            tableNumber,
             createdById: staffId,
             idempotencyKey: idempotencyKey || null,
             status: OrderStatus.PENDING,
@@ -294,7 +290,7 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
 });
 
 const listOrders = asyncHandler(async (req, res) => {
-  const { status, tableNumber } = req.query;
+  const { status } = req.query;
 
   // take icin ust sinir: birisi take=999999 gonderse bile sunucuyu
   // asiri yuklememesi icin 100 ile sinirliyoruz.
@@ -307,13 +303,6 @@ const listOrders = asyncHandler(async (req, res) => {
       throw new AppError(`Gecersiz status filtresi. Gecerli degerler: ${Object.values(OrderStatus).join(', ')}`, 400);
     }
     where.status = status;
-  }
-  if (tableNumber !== undefined) {
-    const tn = Number(tableNumber);
-    if (!isValidPositiveInt(tn)) {
-      throw new AppError('Gecerli bir tableNumber filtresi gerekli.', 400);
-    }
-    where.tableNumber = tn;
   }
 
   const [orders, total] = await Promise.all([

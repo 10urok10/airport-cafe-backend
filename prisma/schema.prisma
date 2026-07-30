@@ -88,7 +88,6 @@ model ProductIngredient {
 
 model Order {
   id             Int         @id @default(autoincrement())
-  tableNumber    Int         @map("table_number")
   status         OrderStatus @default(PENDING)
   idempotencyKey String?     @unique @map("idempotency_key")
   createdById    Int         @map("created_by_id")

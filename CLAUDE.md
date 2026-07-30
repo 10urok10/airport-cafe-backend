@@ -73,7 +73,7 @@ Every stock mutation writes a `StockTransaction` row. `SALE` and `CANCELLATION_R
 ### Validation gotchas (apply these everywhere, not just where already used)
 
 - `typeof x === 'number' && x > 0` is **not sufficient** — `Infinity` passes it and then blows up in the Prisma/Decimal layer as an uncaught error. Always add `Number.isFinite(x)`.
-- `Number.isInteger(x)` is **not sufficient** for anything that becomes a Postgres `Int` column (any `id`, `tableNumber`, `quantity`) — `Number.isInteger(1e20)` is `true` in JS but overflows Postgres's 32-bit `Int`. Use `isValidPositiveInt()` from `utils/validation.js` instead of raw `Number.isInteger`.
+- `Number.isInteger(x)` is **not sufficient** for anything that becomes a Postgres `Int` column (any `id`, `quantity`) — `Number.isInteger(1e20)` is `true` in JS but overflows Postgres's 32-bit `Int`. Use `isValidPositiveInt()` from `utils/validation.js` instead of raw `Number.isInteger`.
 - There is no request-validation library (zod/joi) in use — validation is manual, per-field, at the top of each controller function.
 
 ### Error handling

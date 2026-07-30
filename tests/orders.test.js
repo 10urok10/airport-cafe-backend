@@ -35,7 +35,7 @@ describe('POST /orders', () => {
     const res = await request(app)
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
-      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 2 }] });
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 2 }] });
 
     expect(res.status).toBe(201);
     expect(res.body.order.invoice.totalAmount).toBe('130'); // 65 * 2
@@ -51,7 +51,7 @@ describe('POST /orders', () => {
 
     const res = await request(app)
       .post('/orders')
-      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
 
     expect(res.status).toBe(401);
   });
@@ -63,7 +63,7 @@ describe('POST /orders', () => {
     const res = await request(app)
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
-      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 100 }] });
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 100 }] });
 
     expect(res.status).toBe(400);
 
@@ -77,7 +77,6 @@ describe('POST /orders', () => {
   test('ayni idempotencyKey ile ikinci istek yeni siparis olusturmaz, stogu ikinci kez dusurmez', async () => {
     const { coffee, latte, token } = await setupCafe();
     const payload = {
-      tableNumber: 1,
       paymentMethod: 'CASH',
       idempotencyKey: 'test-key-abc',
       items: [{ productId: latte.id, quantity: 1 }],
@@ -109,7 +108,7 @@ describe('POST /orders', () => {
     const res = await request(app)
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
-      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: inactiveProduct.id, quantity: 1 }] });
+      .send({ paymentMethod: 'CASH', items: [{ productId: inactiveProduct.id, quantity: 1 }] });
 
     expect(res.status).toBe(400);
   });
@@ -122,7 +121,6 @@ describe('POST /orders', () => {
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
       .send({
-        tableNumber: 1,
         paymentMethod: 'CASH',
         createdById: someoneElseId, // gonderilse bile yok sayilmali
         items: [{ productId: latte.id, quantity: 1 }],
@@ -136,19 +134,20 @@ describe('POST /orders', () => {
 describe('GET /orders', () => {
   test('siparisleri en yeniden eskiye siralar', async () => {
     const { latte, token } = await setupCafe();
-    await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
-    await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 2, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    const first = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    const second = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
 
     const res = await request(app).get('/orders').set('Authorization', `Bearer ${token}`);
 
     expect(res.status).toBe(200);
     expect(res.body.orders).toHaveLength(2);
-    expect(res.body.orders[0].tableNumber).toBe(2); // en son olusturulan once gelir
+    expect(res.body.orders[0].id).toBe(second.body.order.id); // en son olusturulan once gelir
+    expect(res.body.orders[1].id).toBe(first.body.order.id);
   });
 
   test('status filtresi dogru calisir', async () => {
     const { latte, token } = await setupCafe();
-    const created = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    const created = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
     await request(app).patch(`/orders/${created.body.order.id}/status`).set('Authorization', `Bearer ${token}`).send({ status: 'PREPARING' });
 
     const preparing = await request(app).get('/orders?status=PREPARING').set('Authorization', `Bearer ${token}`);
@@ -175,7 +174,7 @@ describe('GET /orders', () => {
 
     for (let i = 1; i <= 3; i += 1) {
       // eslint-disable-next-line no-await-in-loop
-      await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: i, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+      await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
     }
 
     const res = await request(app).get('/orders?take=2').set('Authorization', `Bearer ${token}`);
@@ -193,7 +192,7 @@ describe('GET /orders', () => {
 describe('GET /orders/:id', () => {
   test('var olan siparisi doner', async () => {
     const { latte, token } = await setupCafe();
-    const created = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    const created = await request(app).post('/orders').set('Authorization', `Bearer ${token}`).send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
 
     const res = await request(app).get(`/orders/${created.body.order.id}`).set('Authorization', `Bearer ${token}`);
 

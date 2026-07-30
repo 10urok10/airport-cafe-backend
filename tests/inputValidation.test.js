@@ -65,7 +65,7 @@ describe('Asiri buyuk sayisal deger (Infinity) korumasi', () => {
 
     const res = await rawJsonRequest(
       request(app).post('/orders').set('Authorization', `Bearer ${token}`),
-      `{"tableNumber":1,"paymentMethod":"CASH","taxRate":1e400,"items":[{"productId":${product.id},"quantity":1}]}`
+      `{"paymentMethod":"CASH","taxRate":1e400,"items":[{"productId":${product.id},"quantity":1}]}`
     );
 
     expect(res.status).toBe(400);
@@ -77,7 +77,7 @@ describe('Asiri buyuk sayisal deger (Infinity) korumasi', () => {
 
     const res = await rawJsonRequest(
       request(app).post('/orders').set('Authorization', `Bearer ${token}`),
-      `{"tableNumber":1,"paymentMethod":"CASH","discount":1e400,"items":[{"productId":${product.id},"quantity":1}]}`
+      `{"paymentMethod":"CASH","discount":1e400,"items":[{"productId":${product.id},"quantity":1}]}`
     );
 
     expect(res.status).toBe(400);
@@ -127,7 +127,7 @@ describe('idempotencyKey tip korumasi', () => {
 
     const res = await rawJsonRequest(
       request(app).post('/orders').set('Authorization', `Bearer ${token}`),
-      `{"tableNumber":1,"paymentMethod":"CASH","idempotencyKey":12345,"items":[{"productId":${product.id},"quantity":1}]}`
+      `{"paymentMethod":"CASH","idempotencyKey":12345,"items":[{"productId":${product.id},"quantity":1}]}`
     );
 
     expect(res.status).toBe(400);
@@ -141,7 +141,6 @@ describe('idempotencyKey tip korumasi', () => {
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
       .send({
-        tableNumber: 1,
         paymentMethod: 'CASH',
         idempotencyKey: 'gecerli-anahtar-001',
         items: [{ productId: product.id, quantity: 1 }],
@@ -197,18 +196,6 @@ describe('Postgres Int32 sinirini asan ID/sayi korumasi', () => {
     expect(res.status).toBe(400);
   });
 
-  test('POST /orders: asiri buyuk tableNumber 400 doner', async () => {
-    const token = await loginAs(Role.ADMIN, '2525');
-    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
-
-    const res = await request(app)
-      .post('/orders')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ tableNumber: HUGE_ID, paymentMethod: 'CASH', items: [{ productId: product.id, quantity: 1 }] });
-
-    expect(res.status).toBe(400);
-  });
-
   test('POST /orders: asiri buyuk quantity 400 doner', async () => {
     const token = await loginAs(Role.ADMIN, '2626');
     const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
@@ -216,7 +203,7 @@ describe('Postgres Int32 sinirini asan ID/sayi korumasi', () => {
     const res = await request(app)
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
-      .send({ tableNumber: 1, paymentMethod: 'CASH', items: [{ productId: product.id, quantity: HUGE_ID }] });
+      .send({ paymentMethod: 'CASH', items: [{ productId: product.id, quantity: HUGE_ID }] });
 
     expect(res.status).toBe(400);
   });

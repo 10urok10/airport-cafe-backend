@@ -52,7 +52,6 @@ describe('GET /reports/daily-summary', () => {
 
     await createOrderWithInvoice({
       createdById: user.id,
-      tableNumber: 1,
       status: OrderStatus.COMPLETED,
       invoiceStatus: InvoiceStatus.PAID,
       paymentMethod: 'CASH',
@@ -61,7 +60,6 @@ describe('GET /reports/daily-summary', () => {
     });
     await createOrderWithInvoice({
       createdById: user.id,
-      tableNumber: 2,
       status: OrderStatus.COMPLETED,
       invoiceStatus: InvoiceStatus.PAID,
       paymentMethod: 'CARD',
@@ -89,7 +87,6 @@ describe('GET /reports/daily-summary', () => {
 
     await createOrderWithInvoice({
       createdById: user.id,
-      tableNumber: 1,
       status: OrderStatus.CANCELLED,
       invoiceStatus: InvoiceStatus.REFUNDED,
       paymentMethod: 'CASH',
@@ -117,7 +114,6 @@ describe('GET /reports/daily-summary', () => {
 
     await createOrderWithInvoice({
       createdById: user.id,
-      tableNumber: 1,
       status: OrderStatus.COMPLETED,
       invoiceStatus: InvoiceStatus.PAID,
       totalAmount: 65 * 5 + 55 * 2 + 90,
@@ -145,7 +141,6 @@ describe('GET /reports/daily-summary', () => {
 
     await createOrderWithInvoice({
       createdById: user.id,
-      tableNumber: 1,
       status: OrderStatus.COMPLETED,
       invoiceStatus: InvoiceStatus.PAID,
       totalAmount: 100,
@@ -164,7 +159,6 @@ describe('GET /reports/daily-summary', () => {
     const { token, user } = await loginAs(Role.ADMIN, '6666');
     await createOrderWithInvoice({
       createdById: user.id,
-      tableNumber: 1,
       status: OrderStatus.COMPLETED,
       invoiceStatus: InvoiceStatus.PAID,
       totalAmount: 42,
