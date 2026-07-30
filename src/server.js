@@ -15,6 +15,11 @@ const app = require('./app');
 
 const port = process.env.PORT || 3000;
 
-app.listen(port, () => {
+const server = app.listen(port, () => {
   console.log(`Airport Cafe backend calisiyor: http://localhost:${port}`);
 });
+
+// Node'un varsayilan keepAliveTimeout'u (5sn) localtunnel gibi baglantiyi
+// havuzlayan proxy'lerin soketini erken kapatip crash'e sebep oluyordu.
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;

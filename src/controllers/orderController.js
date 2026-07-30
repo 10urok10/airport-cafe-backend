@@ -29,10 +29,13 @@ const ALLOWED_TRANSITIONS = {
 class IdempotencyConflictError extends Error {}
 
 function validateOrderPayload(body) {
-  const { paymentMethod, items, taxRate, discount, idempotencyKey } = body;
+  const { paymentMethod, items, taxRate, discount, idempotencyKey, isStaffOrder } = body;
 
   if (typeof paymentMethod !== 'string' || paymentMethod.trim() === '') {
     throw new AppError('paymentMethod gerekli.', 400);
+  }
+  if (isStaffOrder !== undefined && typeof isStaffOrder !== 'boolean') {
+    throw new AppError('isStaffOrder bir boolean olmali.', 400);
   }
   // Prisma, idempotencyKey icin string bekler (schema'da String?). Yanlis
   // tipte bir deger (orn. sayi) gonderilirse Prisma sorgu katmaninda
@@ -67,7 +70,7 @@ function findExistingOrderByIdempotencyKey(idempotencyKey) {
 const createOrder = asyncHandler(async (req, res) => {
   validateOrderPayload(req.body);
 
-  const { paymentMethod, taxRate = 0, discount = 0, idempotencyKey, items } = req.body;
+  const { paymentMethod, taxRate = 0, discount = 0, idempotencyKey, items, isStaffOrder = false } = req.body;
 
   // Siparisi olusturan VE odemeyi isleyen kisi, artik body'den degil,
   // authMiddleware'in token'dan cozup req.user'a yazdigi kimlikten okunur.
@@ -100,9 +103,16 @@ const createOrder = asyncHandler(async (req, res) => {
 
   // 3) Fiyati SU ANKI urun fiyatindan "anlik goruntu" (snapshot) olarak aliyoruz.
   // Ileride urun fiyati degisirse bile bu siparisin gecmis kaydi degismez.
+  // isStaffOrder=true ise (personel tuketimi) fiyat 0 olarak kaydedilir; stok
+  // dususu ve mutfak akisi normal siparisten farksiz calisir, sadece gelire
+  // yansimaz - ayri bir alan/rapor gerekmeden totalAmount kendiliginden 0 cikar.
   const orderItemsInput = items.map((item) => {
     const product = productMap.get(item.productId);
-    return { productId: product.id, quantity: item.quantity, unitPrice: product.price };
+    return {
+      productId: product.id,
+      quantity: item.quantity,
+      unitPrice: isStaffOrder ? new Prisma.Decimal(0) : product.price,
+    };
   });
 
   const subtotal = orderItemsInput.reduce(
@@ -136,7 +146,11 @@ const createOrder = asyncHandler(async (req, res) => {
           data: {
             createdById: staffId,
             idempotencyKey: idempotencyKey || null,
-            status: OrderStatus.PENDING,
+            // Personel siparisi mutfak kuyruguna (Bekleyen/Hazirlaniyor) hic
+            // girmemeli - stok yine asagida normal siparisle ayni sekilde
+            // dusuluyor, sadece "hazirlanmasi beklenen" bir siparis gibi
+            // gorunmesin diye direkt COMPLETED ile olusturuluyor.
+            status: isStaffOrder ? OrderStatus.COMPLETED : OrderStatus.PENDING,
           },
         });
       } catch (err) {
