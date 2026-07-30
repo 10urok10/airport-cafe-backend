@@ -6,6 +6,14 @@ const { aggregateIngredientUsage } = require('../utils/bom');
 const { adjustIngredientStock } = require('../utils/stockAdjust');
 const { isValidPositiveInt } = require('../utils/validation');
 
+// Siparis detayi donen her yerde ayni sekli kullanmak icin ortak bir include.
+// items.product.name'i eklememizin sebebi: mutfak ekraninin "ne hazirlanacak"
+// diye sadece productId degil, urun adini da gormesi gerekiyor.
+const ORDER_DETAIL_INCLUDE = {
+  items: { include: { product: { select: { name: true } } } },
+  invoice: true,
+};
+
 // Bir siparisin hangi durumdan hangi duruma gecebilecegini tanimlar.
 // Bos dizi = terminal durum, oradan baska hicbir yere gecilemez.
 const ALLOWED_TRANSITIONS = {
@@ -52,7 +60,7 @@ function validateOrderPayload(body) {
 function findExistingOrderByIdempotencyKey(idempotencyKey) {
   return prisma.order.findUnique({
     where: { idempotencyKey },
-    include: { items: true, invoice: true },
+    include: ORDER_DETAIL_INCLUDE,
   });
 }
 
@@ -182,7 +190,7 @@ const createOrder = asyncHandler(async (req, res) => {
 
       return tx.order.findUniqueOrThrow({
         where: { id: createdOrder.id },
-        include: { items: true, invoice: true },
+        include: ORDER_DETAIL_INCLUDE,
       });
     });
   } catch (err) {
@@ -282,7 +290,7 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
 
     return tx.order.findUniqueOrThrow({
       where: { id: orderId },
-      include: { items: true, invoice: true },
+      include: ORDER_DETAIL_INCLUDE,
     });
   });
 
@@ -308,8 +316,13 @@ const listOrders = asyncHandler(async (req, res) => {
   const [orders, total] = await Promise.all([
     prisma.order.findMany({
       where,
-      include: { items: true, invoice: true },
-      orderBy: { createdAt: 'desc' },
+      include: ORDER_DETAIL_INCLUDE,
+      // createdAt degil updatedAt'e gore siraliyoruz: dokunulmamis (orn.
+      // PENDING) bir siparis icin ikisi ayni sayilir, ama durumu degismis
+      // (orn. yeni COMPLETED olmus) bir siparis icin "en son ne zaman
+      // ilerledi" bilgisini verir - mutfak ekraninin "son tamamlananlar"
+      // listesi buna ihtiyac duyuyor.
+      orderBy: { updatedAt: 'desc' },
       take,
       skip,
     }),
@@ -327,7 +340,7 @@ const getOrder = asyncHandler(async (req, res) => {
 
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    include: { items: true, invoice: true },
+    include: ORDER_DETAIL_INCLUDE,
   });
   if (!order) {
     throw new AppError('Siparis bulunamadi.', 404);
