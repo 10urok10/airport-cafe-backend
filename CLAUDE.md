@@ -62,6 +62,8 @@ Cancelling an order is one transaction that does three things atomically: CAS st
 
 `POST /orders` idempotency: `Order.idempotencyKey` is a unique, nullable column. A duplicate key is normally caught by a pre-check, but under a true race the DB unique constraint fires (`P2002`) inside the transaction; this is caught, converted to a sentinel `IdempotencyConflictError`, and the handler replays the existing order (`200`) instead of erroring.
 
+`isStaffOrder: true` on `POST /orders` is the one exception to the flow above: item `unitPrice` is forced to `0` instead of read from `product.price` (so `Invoice.totalAmount` comes out `0` with no separate schema field or report branch needed), and the order is created directly with `status: COMPLETED` instead of `PENDING` — it never appears in the kitchen queue (`GET /orders?status=PENDING|PREPARING`). Stock still decrements through the identical BOM path as any other order. Trade-off: because it starts in a terminal status, it can't be cancelled/refunded via `PATCH /orders/:id/status` afterward — fixing a mistaken staff order means a manual stock correction (`POST /ingredients/:id/stock-adjustments`), not an order cancellation.
+
 ### Stock audit trail
 
 Every stock mutation writes a `StockTransaction` row. `SALE` and `CANCELLATION_REVERSAL` are system-generated only (order flow); `RESTOCK`/`WASTE`/`MANUAL_ADJUSTMENT` are the only reasons acceptable from `POST /ingredients/:id/stock-adjustments`, with sign validated per reason (`RESTOCK` must be positive, `WASTE` must be negative). This table is append-only and is the ledger financial reports would reconcile against.
@@ -79,6 +81,10 @@ Every stock mutation writes a `StockTransaction` row. `SALE` and `CANCELLATION_R
 ### Error handling
 
 Every async Express handler must be wrapped in `utils/asyncHandler.js` — Express 4 does not catch rejected promises from async handlers on its own, so an unwrapped handler that throws will hang the request instead of erroring. Synchronous middleware (`authMiddleware`, `requireRole`) doesn't need it since Express catches synchronous throws natively. Throw `AppError(message, statusCode)` for expected/operational failures; `middlewares/errorHandler.js` also has a catch-all for unhandled `PrismaClientValidationError` / `PrismaClientKnownRequestError` / `PrismaClientUnknownRequestError` that downgrades them to `400` rather than leaking a `500` — added after several validation gaps were found this way.
+
+### Reverse proxies and tunnels
+
+`src/server.js` sets `server.keepAliveTimeout = 65000` (and `headersTimeout = 66000`, which Node requires to be larger) instead of leaving Node's 5s default. Connection-pooling reverse proxies (tunnel tools like `localtunnel`/`cloudflared`, or a production load balancer) reuse a keep-alive socket across requests; if the origin server closes it after 5s of idle time, the proxy's pooled connection gets torn down mid-use, which was observed to crash `localtunnel`'s client process outright. Raising the timeout above whatever the proxy's own idle window is prevents that.
 
 ### Testing
 
