@@ -9,6 +9,8 @@ async function resetDatabase() {
   await prisma.invoice.deleteMany();
   await prisma.orderItem.deleteMany();
   await prisma.order.deleteMany();
+  await prisma.productVariantIngredient.deleteMany();
+  await prisma.productVariant.deleteMany();
   await prisma.productIngredient.deleteMany();
   await prisma.product.deleteMany();
   await prisma.ingredient.deleteMany();

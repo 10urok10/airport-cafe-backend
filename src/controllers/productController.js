@@ -30,12 +30,19 @@ const createProduct = asyncHandler(async (req, res) => {
   }
 });
 
+// Varyantlari fiyata gore siraliyoruz (kucukten buyuge) - siparis ekraninda
+// "Orta" hep "Buyuk"ten once gorunsun diye, isim alfabetigine guvenmiyoruz.
+const PRODUCT_INCLUDE = {
+  ingredients: { include: { ingredient: true } },
+  variants: { include: { ingredients: { include: { ingredient: true } } }, orderBy: { price: 'asc' } },
+};
+
 const listProducts = asyncHandler(async (req, res) => {
   const includeInactive = req.query.includeInactive === 'true';
 
   const products = await prisma.product.findMany({
     where: includeInactive ? {} : { isActive: true },
-    include: { ingredients: { include: { ingredient: true } } },
+    include: PRODUCT_INCLUDE,
     orderBy: { name: 'asc' },
   });
 
@@ -50,7 +57,7 @@ const getProduct = asyncHandler(async (req, res) => {
 
   const product = await prisma.product.findUnique({
     where: { id: productId },
-    include: { ingredients: { include: { ingredient: true } } },
+    include: PRODUCT_INCLUDE,
   });
   if (!product) {
     throw new AppError('Urun bulunamadi.', 404);
@@ -176,6 +183,169 @@ const removeProductIngredient = asyncHandler(async (req, res) => {
   return res.status(204).send();
 });
 
+// Bir urune boy varyanti (orn. "Orta", "Buyuk") ekler. Ayni urun+isim
+// kombinasyonu zaten varsa (schema'daki @@unique([productId, name])) P2002
+// firlatir - iki ayri "Buyuk" varyantina izin vermiyoruz.
+const createVariant = asyncHandler(async (req, res) => {
+  const productId = Number(req.params.id);
+  const { name, price } = req.body;
+
+  if (!isValidPositiveInt(productId)) {
+    throw new AppError('Gecerli bir product id gerekli.', 400);
+  }
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw new AppError('name gerekli.', 400);
+  }
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+    throw new AppError('price pozitif bir sayi olmali.', 400);
+  }
+
+  const product = await prisma.product.findUnique({ where: { id: productId } });
+  if (!product) {
+    throw new AppError('Urun bulunamadi.', 404);
+  }
+
+  try {
+    const variant = await prisma.productVariant.create({
+      data: { productId, name: name.trim(), price: new Prisma.Decimal(price) },
+    });
+    return res.status(201).json({ variant });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      throw new AppError(`Bu urunde "${name}" isimli bir varyant zaten var.`, 400);
+    }
+    throw err;
+  }
+});
+
+// Kismi guncelleme: sadece body'de gonderilen alanlar (name ve/veya price)
+// degisir - updateProduct ile ayni desen.
+const updateVariant = asyncHandler(async (req, res) => {
+  const productId = Number(req.params.id);
+  const variantId = Number(req.params.variantId);
+  const { name, price } = req.body;
+
+  if (!isValidPositiveInt(productId) || !isValidPositiveInt(variantId)) {
+    throw new AppError('Gecerli bir product id ve variantId gerekli.', 400);
+  }
+
+  const data = {};
+  if (name !== undefined) {
+    if (typeof name !== 'string' || name.trim() === '') {
+      throw new AppError('name bos olamaz.', 400);
+    }
+    data.name = name.trim();
+  }
+  if (price !== undefined) {
+    if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+      throw new AppError('price pozitif bir sayi olmali.', 400);
+    }
+    data.price = new Prisma.Decimal(price);
+  }
+  if (Object.keys(data).length === 0) {
+    throw new AppError('Guncellenecek en az bir alan (name, price) gerekli.', 400);
+  }
+
+  try {
+    const variant = await prisma.productVariant.update({
+      where: { id: variantId, productId },
+      data,
+    });
+    return res.status(200).json({ variant });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new AppError('Bu urun icin boyle bir varyant bulunamadi.', 404);
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      throw new AppError(`Bu urunde "${name}" isimli bir varyant zaten var.`, 400);
+    }
+    throw err;
+  }
+});
+
+// Varyanti tamamen kaldirir. Daha once bir sipariste kullanilmissa
+// (order_items.variant_id) FK kisiti (ON DELETE RESTRICT) silmeyi engeller -
+// Product/Ingredient'ta oldugu gibi burada da "siparise konu olmus bir seyi
+// hard-delete etme" kurali gecerli; hata generic errorHandler tarafindan
+// 400'e cevrilir.
+const deleteVariant = asyncHandler(async (req, res) => {
+  const productId = Number(req.params.id);
+  const variantId = Number(req.params.variantId);
+
+  if (!isValidPositiveInt(productId) || !isValidPositiveInt(variantId)) {
+    throw new AppError('Gecerli bir product id ve variantId gerekli.', 400);
+  }
+
+  try {
+    await prisma.productVariant.delete({ where: { id: variantId, productId } });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new AppError('Bu urun icin boyle bir varyant bulunamadi.', 404);
+    }
+    throw err;
+  }
+
+  return res.status(204).send();
+});
+
+// Bir varyanta recete (BOM) satiri ekler/gunceller - upsertProductIngredient
+// ile ayni desen, sadece urun yerine varyanta bagli.
+const upsertVariantIngredient = asyncHandler(async (req, res) => {
+  const variantId = Number(req.params.variantId);
+  const { ingredientId, usageAmount } = req.body;
+
+  if (!isValidPositiveInt(variantId)) {
+    throw new AppError('Gecerli bir variantId gerekli.', 400);
+  }
+  if (!isValidPositiveInt(ingredientId)) {
+    throw new AppError('Gecerli bir ingredientId gerekli.', 400);
+  }
+  if (typeof usageAmount !== 'number' || !Number.isFinite(usageAmount) || usageAmount <= 0) {
+    throw new AppError('usageAmount pozitif bir sayi olmali.', 400);
+  }
+
+  const [variant, ingredient] = await Promise.all([
+    prisma.productVariant.findUnique({ where: { id: variantId } }),
+    prisma.ingredient.findUnique({ where: { id: ingredientId } }),
+  ]);
+  if (!variant || variant.productId !== Number(req.params.id)) {
+    throw new AppError('Bu urun icin boyle bir varyant bulunamadi.', 404);
+  }
+  if (!ingredient) {
+    throw new AppError('Malzeme bulunamadi.', 404);
+  }
+
+  const bomEntry = await prisma.productVariantIngredient.upsert({
+    where: { variantId_ingredientId: { variantId, ingredientId } },
+    update: { usageAmount: new Prisma.Decimal(usageAmount) },
+    create: { variantId, ingredientId, usageAmount: new Prisma.Decimal(usageAmount) },
+  });
+
+  return res.status(200).json({ bomEntry });
+});
+
+const removeVariantIngredient = asyncHandler(async (req, res) => {
+  const variantId = Number(req.params.variantId);
+  const ingredientId = Number(req.params.ingredientId);
+
+  if (!isValidPositiveInt(variantId) || !isValidPositiveInt(ingredientId)) {
+    throw new AppError('Gecerli bir variantId ve ingredientId gerekli.', 400);
+  }
+
+  try {
+    await prisma.productVariantIngredient.delete({
+      where: { variantId_ingredientId: { variantId, ingredientId } },
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new AppError('Bu varyant icin boyle bir recete satiri bulunamadi.', 404);
+    }
+    throw err;
+  }
+
+  return res.status(204).send();
+});
+
 module.exports = {
   createProduct,
   listProducts,
@@ -183,4 +353,9 @@ module.exports = {
   updateProduct,
   upsertProductIngredient,
   removeProductIngredient,
+  createVariant,
+  updateVariant,
+  deleteVariant,
+  upsertVariantIngredient,
+  removeVariantIngredient,
 };

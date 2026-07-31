@@ -3,7 +3,7 @@ const { Role } = require('@prisma/client');
 const app = require('../src/app');
 const prisma = require('../src/lib/prisma');
 const { useCleanDatabase } = require('./helpers/lifecycle');
-const { createUser, createIngredient, createProductWithRecipe } = require('./helpers/fixtures');
+const { createUser, createIngredient, createProductWithRecipe, createVariant } = require('./helpers/fixtures');
 
 useCleanDatabase();
 
@@ -204,6 +204,110 @@ describe('POST /orders - isStaffOrder', () => {
 
     const stillCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
     expect(stillCoffee.stockQuantity.toString()).toBe('100');
+  });
+});
+
+describe('POST /orders - urun varyantlari (boy secenekleri)', () => {
+  test('variantId verilirse fiyat ve stok dususu urunun degil varyantin kendi degerlerinden hesaplanir', async () => {
+    const { coffee, latte, token } = await setupCafe();
+    const buyuk = await createVariant({
+      productId: latte.id,
+      name: 'Buyuk',
+      price: 85,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 30 }], // urunun kendi recetesi 18g'di
+    });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, variantId: buyuk.id, quantity: 1 }] });
+
+    expect(res.status).toBe(201);
+    expect(res.body.order.items[0].unitPrice).toBe('85'); // urunun 65'i degil
+    expect(res.body.order.items[0].variant.name).toBe('Buyuk');
+    expect(res.body.order.invoice.totalAmount).toBe('85');
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('70'); // 100 - 30 (varyantin BOM'u, urunun 18'i degil)
+  });
+
+  test('variantId verilmezse eskisi gibi urunun kendi fiyati ve recetesi kullanilir', async () => {
+    const { coffee, latte, token } = await setupCafe();
+    await createVariant({
+      productId: latte.id,
+      name: 'Buyuk',
+      price: 85,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 30 }],
+    });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+
+    expect(res.body.order.items[0].unitPrice).toBe('65');
+    expect(res.body.order.items[0].variantId).toBeNull();
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('82'); // 100 - 18
+  });
+
+  test('varyantli siparis iptal edilince stok varyantin kendi BOM\'una gore geri eklenir', async () => {
+    const { coffee, latte, token } = await setupCafe();
+    const buyuk = await createVariant({
+      productId: latte.id,
+      name: 'Buyuk',
+      price: 85,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 30 }],
+    });
+
+    const created = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, variantId: buyuk.id, quantity: 1 }] });
+
+    await request(app)
+      .patch(`/orders/${created.body.order.id}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ status: 'CANCELLED' });
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('100'); // tamamen geri geldi
+  });
+
+  test('variantId baska bir urune aitse 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+    const otherProduct = await createProductWithRecipe({ name: 'Cheesecake', price: 90 });
+    const variantOfOther = await createVariant({ productId: otherProduct.id, name: 'Buyuk Dilim', price: 100 });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, variantId: variantOfOther.id, quantity: 1 }] });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('olmayan variantId ile 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, variantId: 999999, quantity: 1 }] });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('variantId sayi degilse 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, variantId: 'buyuk', quantity: 1 }] });
+
+    expect(res.status).toBe(400);
   });
 });
 

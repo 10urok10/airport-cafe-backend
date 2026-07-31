@@ -28,6 +28,18 @@ async function createProductWithRecipe({ name, price, category = 'Test', recipe 
   return product;
 }
 
+async function createVariant({ productId, name, price, recipe = [] }) {
+  const variant = await prisma.productVariant.create({ data: { productId, name, price } });
+
+  for (const item of recipe) {
+    await prisma.productVariantIngredient.create({
+      data: { variantId: variant.id, ingredientId: item.ingredientId, usageAmount: item.usageAmount },
+    });
+  }
+
+  return variant;
+}
+
 // POST /orders akisini (transaction, stok dususu vs.) atlayip dogrudan bir
 // Order+Invoice olusturur. Ozellikle rapor testlerinde createdAt'i elle
 // kontrol edebilmek icin gerekli - normal akista createdAt her zaman
@@ -63,4 +75,4 @@ async function createOrderWithInvoice({
   return { order, invoice };
 }
 
-module.exports = { createUser, createIngredient, createProductWithRecipe, createOrderWithInvoice };
+module.exports = { createUser, createIngredient, createProductWithRecipe, createVariant, createOrderWithInvoice };

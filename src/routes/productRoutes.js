@@ -7,6 +7,11 @@ const {
   updateProduct,
   upsertProductIngredient,
   removeProductIngredient,
+  createVariant,
+  updateVariant,
+  deleteVariant,
+  upsertVariantIngredient,
+  removeVariantIngredient,
 } = require('../controllers/productController');
 const authMiddleware = require('../middlewares/authMiddleware');
 const requireRole = require('../middlewares/requireRole');
@@ -23,5 +28,16 @@ router.post('/', authMiddleware, requireRole(Role.ADMIN), createProduct);
 router.patch('/:id', authMiddleware, requireRole(Role.ADMIN), updateProduct);
 router.post('/:id/ingredients', authMiddleware, requireRole(Role.ADMIN), upsertProductIngredient);
 router.delete('/:id/ingredients/:ingredientId', authMiddleware, requireRole(Role.ADMIN), removeProductIngredient);
+
+router.post('/:id/variants', authMiddleware, requireRole(Role.ADMIN), createVariant);
+router.patch('/:id/variants/:variantId', authMiddleware, requireRole(Role.ADMIN), updateVariant);
+router.delete('/:id/variants/:variantId', authMiddleware, requireRole(Role.ADMIN), deleteVariant);
+router.post('/:id/variants/:variantId/ingredients', authMiddleware, requireRole(Role.ADMIN), upsertVariantIngredient);
+router.delete(
+  '/:id/variants/:variantId/ingredients/:ingredientId',
+  authMiddleware,
+  requireRole(Role.ADMIN),
+  removeVariantIngredient
+);
 
 module.exports = router;

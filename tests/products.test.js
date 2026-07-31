@@ -3,7 +3,7 @@ const { Role } = require('@prisma/client');
 const app = require('../src/app');
 const prisma = require('../src/lib/prisma');
 const { useCleanDatabase } = require('./helpers/lifecycle');
-const { createUser, createIngredient, createProductWithRecipe } = require('./helpers/fixtures');
+const { createUser, createIngredient, createProductWithRecipe, createVariant } = require('./helpers/fixtures');
 
 useCleanDatabase();
 
@@ -50,6 +50,31 @@ describe('GET /products', () => {
     const latte = res.body.products.find((p) => p.name === 'Latte');
     expect(latte.ingredients).toHaveLength(1);
     expect(latte.ingredients[0].ingredient.name).toBe('Kahve');
+  });
+
+  test('urunler varyantlariyla (boy secenekleri), fiyata gore artan sirada doner', async () => {
+    const token = await loginAs(Role.BARISTA, '1111');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    await createVariant({
+      productId: americano.id,
+      name: 'Buyuk',
+      price: 70,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 25 }],
+    });
+    await createVariant({
+      productId: americano.id,
+      name: 'Orta',
+      price: 55,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+
+    const res = await request(app).get('/products').set('Authorization', `Bearer ${token}`);
+
+    const product = res.body.products.find((p) => p.name === 'Americano');
+    expect(product.variants).toHaveLength(2);
+    expect(product.variants.map((v) => v.name)).toEqual(['Orta', 'Buyuk']); // fiyata gore artan
+    expect(product.variants[0].ingredients[0].ingredient.name).toBe('Kahve');
   });
 
   test('token olmadan 401 doner', async () => {
@@ -318,5 +343,211 @@ describe('DELETE /products/:id/ingredients/:ingredientId', () => {
       .set('Authorization', `Bearer ${token}`);
 
     expect(res.status).toBe(404);
+  });
+});
+
+describe('POST /products/:id/variants', () => {
+  test('ADMIN yeni varyant olusturabilir', async () => {
+    const token = await loginAs(Role.ADMIN, '2020');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/variants`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Buyuk', price: 70 });
+
+    expect(res.status).toBe(201);
+    expect(res.body.variant).toMatchObject({ productId: product.id, name: 'Buyuk', price: '70' });
+  });
+
+  test('ayni urunde ayni isimle ikinci varyant 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2021');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    await createVariant({ productId: product.id, name: 'Buyuk', price: 70 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/variants`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Buyuk', price: 75 });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('BARISTA 403 alir', async () => {
+    const token = await loginAs(Role.BARISTA, '2022');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/variants`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Buyuk', price: 70 });
+
+    expect(res.status).toBe(403);
+  });
+
+  test('olmayan urun icin 404 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2023');
+    const res = await request(app)
+      .post('/products/999999/variants')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Buyuk', price: 70 });
+    expect(res.status).toBe(404);
+  });
+
+  test('gecersiz price ile 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2024');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/variants`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Buyuk', price: -5 });
+
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('PATCH /products/:id/variants/:variantId', () => {
+  test('fiyat guncellenebilir, isim degismez', async () => {
+    const token = await loginAs(Role.ADMIN, '2025');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const variant = await createVariant({ productId: product.id, name: 'Buyuk', price: 70 });
+
+    const res = await request(app)
+      .patch(`/products/${product.id}/variants/${variant.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ price: 75 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.variant.price).toBe('75');
+    expect(res.body.variant.name).toBe('Buyuk');
+  });
+
+  test('olmayan varyant icin 404 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2026');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+
+    const res = await request(app)
+      .patch(`/products/${product.id}/variants/999999`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ price: 75 });
+
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('DELETE /products/:id/variants/:variantId', () => {
+  test('kullanilmamis varyant silinebilir', async () => {
+    const token = await loginAs(Role.ADMIN, '2027');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const variant = await createVariant({ productId: product.id, name: 'Buyuk', price: 70 });
+
+    const res = await request(app)
+      .delete(`/products/${product.id}/variants/${variant.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(204);
+    expect(await prisma.productVariant.count({ where: { id: variant.id } })).toBe(0);
+  });
+
+  test('bir sipariste kullanilmis varyant silinemez (400)', async () => {
+    const token = await loginAs(Role.ADMIN, '2028');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const variant = await createVariant({
+      productId: product.id,
+      name: 'Buyuk',
+      price: 70,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 25 }],
+    });
+
+    await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: product.id, variantId: variant.id, quantity: 1 }] });
+
+    const res = await request(app)
+      .delete(`/products/${product.id}/variants/${variant.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(400);
+    expect(await prisma.productVariant.count({ where: { id: variant.id } })).toBe(1); // silinmedi
+  });
+
+  test('BARISTA 403 alir', async () => {
+    const token = await loginAs(Role.BARISTA, '2029');
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const variant = await createVariant({ productId: product.id, name: 'Buyuk', price: 70 });
+
+    const res = await request(app)
+      .delete(`/products/${product.id}/variants/${variant.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('POST /products/:id/variants/:variantId/ingredients', () => {
+  test('ADMIN varyanta recete satiri ekleyebilir, urunun kendi receteni etkilemez', async () => {
+    const token = await loginAs(Role.ADMIN, '2030');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const product = await createProductWithRecipe({
+      name: 'Americano',
+      price: 55,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+    const variant = await createVariant({ productId: product.id, name: 'Buyuk', price: 70 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/variants/${variant.id}/ingredients`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ ingredientId: coffee.id, usageAmount: 25 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.bomEntry.usageAmount).toBe('25');
+
+    const productLevel = await prisma.productIngredient.findUnique({
+      where: { productId_ingredientId: { productId: product.id, ingredientId: coffee.id } },
+    });
+    expect(productLevel.usageAmount.toString()).toBe('18'); // urunun kendi recetesi degismedi
+  });
+
+  test('baska urunun varyantina eklemeye calisirsa 404 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2031');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const productA = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const productB = await createProductWithRecipe({ name: 'Latte', price: 65 });
+    const variantOfB = await createVariant({ productId: productB.id, name: 'Buyuk', price: 80 });
+
+    const res = await request(app)
+      .post(`/products/${productA.id}/variants/${variantOfB.id}/ingredients`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ ingredientId: coffee.id, usageAmount: 25 });
+
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('DELETE /products/:id/variants/:variantId/ingredients/:ingredientId', () => {
+  test('ADMIN varyant recetesinden bir satiri silebilir', async () => {
+    const token = await loginAs(Role.ADMIN, '2032');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const product = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const variant = await createVariant({
+      productId: product.id,
+      name: 'Buyuk',
+      price: 70,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 25 }],
+    });
+
+    const res = await request(app)
+      .delete(`/products/${product.id}/variants/${variant.id}/ingredients/${coffee.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(204);
+    const count = await prisma.productVariantIngredient.count({
+      where: { variantId: variant.id, ingredientId: coffee.id },
+    });
+    expect(count).toBe(0);
   });
 });
