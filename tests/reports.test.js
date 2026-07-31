@@ -6,6 +6,7 @@ const {
   createUser,
   createIngredient,
   createProductWithRecipe,
+  createVariant,
   createOrderWithInvoice,
 } = require('./helpers/fixtures');
 
@@ -277,6 +278,51 @@ describe('GET /reports/product-margins', () => {
 
     const latte = res.body.products.find((p) => p.name === 'Latte');
     expect(latte.costDataComplete).toBe(false);
+  });
+
+  test('boyu olan urun tek satir yerine her boy icin ayri, kendi fiyati/maliyetiyle satir uretir', async () => {
+    const { token: adminToken } = await loginAs(Role.ADMIN, '9006');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100, costPerUnit: 0.4 });
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 }); // urunun kendi recetesi bos
+    await createVariant({
+      productId: americano.id,
+      name: 'Orta',
+      price: 55,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+    await createVariant({
+      productId: americano.id,
+      name: 'Buyuk',
+      price: 75,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 25 }],
+    });
+
+    const res = await request(app).get('/reports/product-margins').set('Authorization', `Bearer ${adminToken}`);
+
+    const rows = res.body.products.filter((p) => p.name.startsWith('Americano'));
+    expect(rows).toHaveLength(2); // bare "Americano" satiri yok, sadece 2 boy
+    expect(rows.map((r) => r.name)).toEqual(['Americano (Orta)', 'Americano (Buyuk)']);
+
+    const orta = rows.find((r) => r.name === 'Americano (Orta)');
+    expect(orta.price).toBe('55.00');
+    expect(orta.cost).toBe('7.20'); // 18 * 0.4
+    expect(orta.costDataComplete).toBe(true);
+
+    const buyuk = rows.find((r) => r.name === 'Americano (Buyuk)');
+    expect(buyuk.price).toBe('75.00');
+    expect(buyuk.cost).toBe('10.00'); // 25 * 0.4
+  });
+
+  test('boyu olmayan urun eskisi gibi tek satir olarak kalir', async () => {
+    const { token } = await loginAs(Role.ADMIN, '9007');
+    await createProductWithRecipe({ name: 'Filtre Kahve', price: 45 });
+
+    const res = await request(app).get('/reports/product-margins').set('Authorization', `Bearer ${token}`);
+
+    const rows = res.body.products.filter((p) => p.name.startsWith('Filtre Kahve'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].name).toBe('Filtre Kahve');
+    expect(rows[0].variantId).toBeNull();
   });
 
   test('varsayilan olarak sadece aktif urunler listelenir', async () => {

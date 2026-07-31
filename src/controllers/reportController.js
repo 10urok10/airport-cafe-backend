@@ -162,32 +162,69 @@ function computeProductCost(product) {
   return { cost, costDataComplete, costBreakdown };
 }
 
+// Tek bir satirin (urun VEYA bir urunun tek bir boyu) fiyat/maliyet/marj
+// hesabini yapar - computeProductCost zaten sadece bir 'ingredients' listesi
+// bekledigi icin hem Product hem ProductVariant icin aynen calisir.
+function buildMarginRow({ productId, variantId, name, isActive, price, ingredients }) {
+  const priceDecimal = new Prisma.Decimal(price);
+  const { cost, costDataComplete, costBreakdown } = computeProductCost({ ingredients });
+  const margin = priceDecimal.minus(cost);
+  const marginPercent = priceDecimal.isZero() ? null : margin.dividedBy(priceDecimal).times(100);
+
+  return {
+    productId,
+    variantId,
+    name,
+    isActive,
+    price: priceDecimal.toFixed(2),
+    cost: cost.toFixed(2),
+    margin: margin.toFixed(2),
+    marginPercent: marginPercent === null ? null : marginPercent.toFixed(2),
+    costDataComplete,
+    costBreakdown,
+  };
+}
+
 const getProductMargins = asyncHandler(async (req, res) => {
   const includeInactive = req.query.includeInactive === 'true';
 
   const products = await prisma.product.findMany({
     where: includeInactive ? {} : { isActive: true },
-    include: { ingredients: { include: { ingredient: true } } },
+    include: {
+      ingredients: { include: { ingredient: true } },
+      variants: { include: { ingredients: { include: { ingredient: true } } }, orderBy: { price: 'asc' } },
+    },
     orderBy: { name: 'asc' },
   });
 
-  const report = products.map((product) => {
-    const price = new Prisma.Decimal(product.price);
-    const { cost, costDataComplete, costBreakdown } = computeProductCost(product);
-    const margin = price.minus(cost);
-    const marginPercent = price.isZero() ? null : margin.dividedBy(price).times(100);
+  // Boyu olan bir urunun kendi fiyati/receteyi siparis akisinda artik hic
+  // kullanilmiyor (bkz. orderController.js + frontend CLAUDE.md) - bu yuzden
+  // tek bir "urun" satiri yerine, her boy kendi fiyati/maliyetiyle ayri bir
+  // satir olarak raporlanir. Boyu olmayan urunler eskisi gibi tek satir.
+  const report = products.flatMap((product) => {
+    if (product.variants.length > 0) {
+      return product.variants.map((variant) =>
+        buildMarginRow({
+          productId: product.id,
+          variantId: variant.id,
+          name: `${product.name} (${variant.name})`,
+          isActive: product.isActive,
+          price: variant.price,
+          ingredients: variant.ingredients,
+        })
+      );
+    }
 
-    return {
-      productId: product.id,
-      name: product.name,
-      isActive: product.isActive,
-      price: price.toFixed(2),
-      cost: cost.toFixed(2),
-      margin: margin.toFixed(2),
-      marginPercent: marginPercent === null ? null : marginPercent.toFixed(2),
-      costDataComplete,
-      costBreakdown,
-    };
+    return [
+      buildMarginRow({
+        productId: product.id,
+        variantId: null,
+        name: product.name,
+        isActive: product.isActive,
+        price: product.price,
+        ingredients: product.ingredients,
+      }),
+    ];
   });
 
   return res.status(200).json({ products: report });
