@@ -477,6 +477,9 @@ describe('DELETE /products/:id/variants/:variantId', () => {
       .set('Authorization', `Bearer ${token}`);
 
     expect(res.status).toBe(400);
+    // Generic "Gecersiz istek verisi" fallback'ine degil, acik bir mesaja
+    // dusmeli - admin NEDEN silemedigini anlayabilsin diye.
+    expect(res.body.error).toBe('Bu boy en az bir sipariste kullanilmis, silinemez.');
     expect(await prisma.productVariant.count({ where: { id: variant.id } })).toBe(1); // silinmedi
   });
 
@@ -669,6 +672,7 @@ describe('DELETE /products/:id/modifiers/:modifierId', () => {
       .set('Authorization', `Bearer ${token}`);
 
     expect(res.status).toBe(400);
+    expect(res.body.error).toBe('Bu ekstra en az bir sipariste kullanilmis, silinemez.');
     expect(await prisma.modifier.count({ where: { id: modifier.id } })).toBe(1); // silinmedi
   });
 

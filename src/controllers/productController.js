@@ -283,6 +283,12 @@ const deleteVariant = asyncHandler(async (req, res) => {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
       throw new AppError('Bu urun icin boyle bir varyant bulunamadi.', 404);
     }
+    // P2003: FK kisiti (ON DELETE RESTRICT) - bu varyant en az bir siparis
+    // kaleminde kullanilmis. Bu, generic errorHandler'in "Gecersiz istek
+    // verisi" mesajina dusmesindense burada acikca aciklanmali.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
+      throw new AppError('Bu boy en az bir sipariste kullanilmis, silinemez.', 400);
+    }
     throw err;
   }
 
@@ -441,6 +447,12 @@ const deleteModifier = asyncHandler(async (req, res) => {
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
       throw new AppError('Bu urun icin boyle bir modifier bulunamadi.', 404);
+    }
+    // P2003: FK kisiti (ON DELETE RESTRICT) - bu modifier en az bir siparis
+    // kaleminde kullanilmis (order_item_modifiers). Bu, generic errorHandler'in
+    // "Gecersiz istek verisi" mesajina dusmesindense burada acikca aciklanmali.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
+      throw new AppError('Bu ekstra en az bir sipariste kullanilmis, silinemez.', 400);
     }
     throw err;
   }
