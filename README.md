@@ -55,12 +55,12 @@ Kimlik doğrulama PIN ile yapılır (`POST /auth/login`), dönen JWT diğer tüm
 |---|---|---|
 | `POST /auth/login` | PIN ile giriş, JWT döner | herkese açık |
 | `/orders` | Sipariş oluşturma, listeleme, durum güncelleme (PENDING→PREPARING→COMPLETED veya CANCELLED) | tüm personel |
-| `/products` | Ürün, reçete (BOM), boy varyantı ve ekstra (modifier) yönetimi | görüntüleme tüm personel, yönetim ADMIN |
+| `/products` | Ürün, reçete (BOM) ve boy varyantı yönetimi | görüntüleme tüm personel, yönetim ADMIN |
 | `/ingredients` | Stok listesi ve stok düzeltmeleri (RESTOCK/WASTE/MANUAL_ADJUSTMENT) | tüm personel |
 | `/users` | Kullanıcı (personel) yönetimi | sadece ADMIN |
 | `/reports` | Günlük özet ve ürün kâr marjı raporları | sadece ADMIN |
 
-Sipariş kalemleri opsiyonel olarak `variantId` (tekil boy seçimi, orn. Orta/Büyük) ve `modifierIds` (çoklu seçilebilen ekstralar, orn. Ekstra Shot) taşıyabilir — her ikisi de kendi fiyatını ve kendi malzeme reçetesini ürünün üzerine ekler. Detaylar için `CLAUDE.md`.
+Sipariş kalemleri opsiyonel olarak `variantId` (tekil boy seçimi, orn. Orta/Büyük) taşıyabilir — bu durumda ürünün kendi fiyatı/reçetesi yerine varyantınki kullanılır. Ekstralar (Ekstra Shot, Yulaf Sütü vb.) ayrı bir mekanizma değil, sadece "Ekstralar" kategorisindeki sıradan ürünlerdir; aynı siparişte ayrı bir kalem olarak eklenirler. Detaylar için `CLAUDE.md`.
 
 ## Notlar
 
