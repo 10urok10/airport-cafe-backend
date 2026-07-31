@@ -180,6 +180,36 @@ describe('GET /reports/daily-summary', () => {
     expect(res.status).toBe(400);
   });
 
+  test('personel siparisi (isStaffOrder) ciroya yansimaz, odeme yontemi dagilimina da ayri satir olarak girmez', async () => {
+    const { token } = await loginAs(Role.ADMIN, '8000');
+    const latte = await createProductWithRecipe({ name: 'Latte', price: 65 });
+
+    // Once normal (ucretli) bir siparis, sonra bir de personel siparisi -
+    // gercek POST /orders akisini kullaniyoruz (fixture bypass degil), cunku
+    // test edilen davranis (fiyatin 0'a sabitlenmesi) orderController'in
+    // kendisinde - fixture bunu atlar.
+    await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+    await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', isStaffOrder: true, items: [{ productId: latte.id, quantity: 1 }] });
+
+    const res = await request(app)
+      .get(`/reports/daily-summary?date=${localDateString(new Date())}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.body.totalOrders).toBe(2);
+    expect(res.body.paidOrders).toBe(2); // ikisi de PAID/COMPLETED sayilir
+    expect(res.body.revenue.total).toBe('65.00'); // personel siparisi eklemez
+
+    const byMethod = Object.fromEntries(res.body.revenue.byPaymentMethod.map((p) => [p.paymentMethod, p]));
+    expect(Object.keys(byMethod)).toEqual(['CASH']); // ayri bir "personel" satiri yok
+    expect(byMethod.CASH).toEqual({ paymentMethod: 'CASH', count: 2, total: '65.00' });
+  });
+
   test('BARISTA 403 alir', async () => {
     const { token } = await loginAs(Role.BARISTA, '8888');
     const res = await request(app).get('/reports/daily-summary').set('Authorization', `Bearer ${token}`);

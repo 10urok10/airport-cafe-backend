@@ -131,6 +131,82 @@ describe('POST /orders', () => {
   });
 });
 
+describe('POST /orders - isStaffOrder', () => {
+  test('isStaffOrder:true ile fiyat 0 olur, siparis dogrudan COMPLETED olusturulur, stok yine duser', async () => {
+    const { coffee, milk, latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', isStaffOrder: true, items: [{ productId: latte.id, quantity: 1 }] });
+
+    expect(res.status).toBe(201);
+    expect(res.body.order.status).toBe('COMPLETED');
+    expect(res.body.order.items[0].unitPrice).toBe('0');
+    expect(res.body.order.invoice.totalAmount).toBe('0');
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    const updatedMilk = await prisma.ingredient.findUnique({ where: { id: milk.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('82'); // 100 - 18, fiyattan bagimsiz duser
+    expect(updatedMilk.stockQuantity.toString()).toBe('300'); // 500 - 200
+  });
+
+  test('isStaffOrder gonderilmezse (varsayilan false) siparis normal sekilde PENDING baslar', async () => {
+    const { latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+
+    expect(res.body.order.status).toBe('PENDING');
+    expect(res.body.order.items[0].unitPrice).toBe('65');
+  });
+
+  test('personel siparisi mutfak kuyrugunda (PENDING/PREPARING) gorunmez, Son Tamamlananlar\'da gorunur', async () => {
+    const { latte, token } = await setupCafe();
+
+    const staffOrder = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', isStaffOrder: true, items: [{ productId: latte.id, quantity: 1 }] });
+
+    const pending = await request(app).get('/orders?status=PENDING').set('Authorization', `Bearer ${token}`);
+    const preparing = await request(app).get('/orders?status=PREPARING').set('Authorization', `Bearer ${token}`);
+    const completed = await request(app).get('/orders?status=COMPLETED').set('Authorization', `Bearer ${token}`);
+
+    expect(pending.body.orders.map((o) => o.id)).not.toContain(staffOrder.body.order.id);
+    expect(preparing.body.orders.map((o) => o.id)).not.toContain(staffOrder.body.order.id);
+    expect(completed.body.orders.map((o) => o.id)).toContain(staffOrder.body.order.id);
+  });
+
+  test('isStaffOrder boolean degilse 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', isStaffOrder: 'evet', items: [{ productId: latte.id, quantity: 1 }] });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('yetersiz stokta personel siparisi de 400 doner, hicbir sey yazilmaz', async () => {
+    const { coffee, latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', isStaffOrder: true, items: [{ productId: latte.id, quantity: 100 }] });
+
+    expect(res.status).toBe(400);
+    expect(await prisma.order.count()).toBe(0);
+
+    const stillCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    expect(stillCoffee.stockQuantity.toString()).toBe('100');
+  });
+});
+
 describe('GET /orders', () => {
   test('siparisleri en yeniden eskiye siralar', async () => {
     const { latte, token } = await setupCafe();
