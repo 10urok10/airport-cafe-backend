@@ -12,6 +12,11 @@ const {
   deleteVariant,
   upsertVariantIngredient,
   removeVariantIngredient,
+  createModifier,
+  updateModifier,
+  deleteModifier,
+  upsertModifierIngredient,
+  removeModifierIngredient,
 } = require('../controllers/productController');
 const authMiddleware = require('../middlewares/authMiddleware');
 const requireRole = require('../middlewares/requireRole');
@@ -38,6 +43,17 @@ router.delete(
   authMiddleware,
   requireRole(Role.ADMIN),
   removeVariantIngredient
+);
+
+router.post('/:id/modifiers', authMiddleware, requireRole(Role.ADMIN), createModifier);
+router.patch('/:id/modifiers/:modifierId', authMiddleware, requireRole(Role.ADMIN), updateModifier);
+router.delete('/:id/modifiers/:modifierId', authMiddleware, requireRole(Role.ADMIN), deleteModifier);
+router.post('/:id/modifiers/:modifierId/ingredients', authMiddleware, requireRole(Role.ADMIN), upsertModifierIngredient);
+router.delete(
+  '/:id/modifiers/:modifierId/ingredients/:ingredientId',
+  authMiddleware,
+  requireRole(Role.ADMIN),
+  removeModifierIngredient
 );
 
 module.exports = router;

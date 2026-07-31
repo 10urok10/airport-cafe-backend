@@ -3,7 +3,13 @@ const { Role } = require('@prisma/client');
 const app = require('../src/app');
 const prisma = require('../src/lib/prisma');
 const { useCleanDatabase } = require('./helpers/lifecycle');
-const { createUser, createIngredient, createProductWithRecipe, createVariant } = require('./helpers/fixtures');
+const {
+  createUser,
+  createIngredient,
+  createProductWithRecipe,
+  createVariant,
+  createModifier,
+} = require('./helpers/fixtures');
 
 useCleanDatabase();
 
@@ -547,6 +553,198 @@ describe('DELETE /products/:id/variants/:variantId/ingredients/:ingredientId', (
     expect(res.status).toBe(204);
     const count = await prisma.productVariantIngredient.count({
       where: { variantId: variant.id, ingredientId: coffee.id },
+    });
+    expect(count).toBe(0);
+  });
+});
+
+describe('POST /products/:id/modifiers', () => {
+  test('ADMIN yeni modifier olusturabilir, priceDelta 0 olabilir', async () => {
+    const token = await loginAs(Role.ADMIN, '3020');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/modifiers`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Sekersiz', priceDelta: 0 });
+
+    expect(res.status).toBe(201);
+    expect(res.body.modifier).toMatchObject({ productId: product.id, name: 'Sekersiz', priceDelta: '0' });
+  });
+
+  test('negatif priceDelta 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '3021');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/modifiers`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Ekstra Shot', priceDelta: -5 });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('ayni urunde ayni isimle ikinci modifier 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '3022');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+    await createModifier({ productId: product.id, name: 'Ekstra Shot', priceDelta: 10 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/modifiers`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Ekstra Shot', priceDelta: 12 });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('BARISTA 403 alir', async () => {
+    const token = await loginAs(Role.BARISTA, '3023');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/modifiers`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Ekstra Shot', priceDelta: 10 });
+
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('PATCH /products/:id/modifiers/:modifierId', () => {
+  test('priceDelta guncellenebilir', async () => {
+    const token = await loginAs(Role.ADMIN, '3024');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+    const modifier = await createModifier({ productId: product.id, name: 'Ekstra Shot', priceDelta: 10 });
+
+    const res = await request(app)
+      .patch(`/products/${product.id}/modifiers/${modifier.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ priceDelta: 12 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.modifier.priceDelta).toBe('12');
+  });
+
+  test('olmayan modifier icin 404 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '3025');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+
+    const res = await request(app)
+      .patch(`/products/${product.id}/modifiers/999999`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ priceDelta: 12 });
+
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('DELETE /products/:id/modifiers/:modifierId', () => {
+  test('kullanilmamis modifier silinebilir', async () => {
+    const token = await loginAs(Role.ADMIN, '3026');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+    const modifier = await createModifier({ productId: product.id, name: 'Ekstra Shot', priceDelta: 10 });
+
+    const res = await request(app)
+      .delete(`/products/${product.id}/modifiers/${modifier.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(204);
+    expect(await prisma.modifier.count({ where: { id: modifier.id } })).toBe(0);
+  });
+
+  test('bir sipariste kullanilmis modifier silinemez (400)', async () => {
+    const token = await loginAs(Role.ADMIN, '3027');
+    const modifier = await (async () => {
+      const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+      const m = await createModifier({ productId: product.id, name: 'Ekstra Shot', priceDelta: 10 });
+      await request(app)
+        .post('/orders')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ paymentMethod: 'CASH', items: [{ productId: product.id, modifierIds: [m.id], quantity: 1 }] });
+      return m;
+    })();
+
+    const res = await request(app)
+      .delete(`/products/${modifier.productId}/modifiers/${modifier.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(400);
+    expect(await prisma.modifier.count({ where: { id: modifier.id } })).toBe(1); // silinmedi
+  });
+
+  test('BARISTA 403 alir', async () => {
+    const token = await loginAs(Role.BARISTA, '3028');
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+    const modifier = await createModifier({ productId: product.id, name: 'Ekstra Shot', priceDelta: 10 });
+
+    const res = await request(app)
+      .delete(`/products/${product.id}/modifiers/${modifier.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('POST /products/:id/modifiers/:modifierId/ingredients', () => {
+  test('ADMIN modifier\'a recete satiri ekleyebilir, urunun kendi recetesini etkilemez', async () => {
+    const token = await loginAs(Role.ADMIN, '3029');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const product = await createProductWithRecipe({
+      name: 'Latte',
+      price: 65,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+    const modifier = await createModifier({ productId: product.id, name: 'Ekstra Shot', priceDelta: 10 });
+
+    const res = await request(app)
+      .post(`/products/${product.id}/modifiers/${modifier.id}/ingredients`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ ingredientId: coffee.id, usageAmount: 18 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.bomEntry.usageAmount).toBe('18');
+
+    const productLevel = await prisma.productIngredient.findUnique({
+      where: { productId_ingredientId: { productId: product.id, ingredientId: coffee.id } },
+    });
+    expect(productLevel.usageAmount.toString()).toBe('18'); // urunun kendi recetesi degismedi
+  });
+
+  test('baska urunun modifier\'ina eklemeye calisirsa 404 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '3030');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const productA = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const productB = await createProductWithRecipe({ name: 'Latte', price: 65 });
+    const modifierOfB = await createModifier({ productId: productB.id, name: 'Ekstra Shot', priceDelta: 10 });
+
+    const res = await request(app)
+      .post(`/products/${productA.id}/modifiers/${modifierOfB.id}/ingredients`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ ingredientId: coffee.id, usageAmount: 18 });
+
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('DELETE /products/:id/modifiers/:modifierId/ingredients/:ingredientId', () => {
+  test('ADMIN modifier recetesinden bir satiri silebilir', async () => {
+    const token = await loginAs(Role.ADMIN, '3031');
+    const coffee = await createIngredient({ name: 'Kahve', unit: 'g', stockQuantity: 100 });
+    const product = await createProductWithRecipe({ name: 'Latte', price: 65 });
+    const modifier = await createModifier({
+      productId: product.id,
+      name: 'Ekstra Shot',
+      priceDelta: 10,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+
+    const res = await request(app)
+      .delete(`/products/${product.id}/modifiers/${modifier.id}/ingredients/${coffee.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(204);
+    const count = await prisma.modifierIngredient.count({
+      where: { modifierId: modifier.id, ingredientId: coffee.id },
     });
     expect(count).toBe(0);
   });

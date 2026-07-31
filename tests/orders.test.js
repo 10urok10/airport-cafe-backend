@@ -3,7 +3,13 @@ const { Role } = require('@prisma/client');
 const app = require('../src/app');
 const prisma = require('../src/lib/prisma');
 const { useCleanDatabase } = require('./helpers/lifecycle');
-const { createUser, createIngredient, createProductWithRecipe, createVariant } = require('./helpers/fixtures');
+const {
+  createUser,
+  createIngredient,
+  createProductWithRecipe,
+  createVariant,
+  createModifier,
+} = require('./helpers/fixtures');
 
 useCleanDatabase();
 
@@ -306,6 +312,130 @@ describe('POST /orders - urun varyantlari (boy secenekleri)', () => {
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
       .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, variantId: 'buyuk', quantity: 1 }] });
+
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('POST /orders - modifier\'lar (ekstralar)', () => {
+  test('secilen modifier fiyatlari urun/varyant fiyatina eklenir, malzemeleri de eklenir', async () => {
+    const { coffee, milk, latte, token } = await setupCafe();
+    const extraShot = await createModifier({
+      productId: latte.id,
+      name: 'Ekstra Shot',
+      priceDelta: 10,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+    const oatMilk = await createModifier({ productId: latte.id, name: 'Yulaf Sutu', priceDelta: 5 }); // malzeme etkisi yok, sadece fiyat
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        paymentMethod: 'CASH',
+        items: [{ productId: latte.id, modifierIds: [extraShot.id, oatMilk.id], quantity: 1 }],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.order.items[0].unitPrice).toBe('80'); // 65 + 10 + 5
+    expect(res.body.order.invoice.totalAmount).toBe('80');
+    const modifierNames = res.body.order.items[0].modifiers.map((m) => m.modifier.name).sort();
+    expect(modifierNames).toEqual(['Ekstra Shot', 'Yulaf Sutu']);
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    const updatedMilk = await prisma.ingredient.findUnique({ where: { id: milk.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('64'); // 100 - 18 (urun) - 18 (ekstra shot)
+    expect(updatedMilk.stockQuantity.toString()).toBe('300'); // 500 - 200, oat milk'in malzeme etkisi yok
+  });
+
+  test('modifierIds verilmezse eskisi gibi davranir (geriye donuk uyumluluk)', async () => {
+    const { latte, token } = await setupCafe();
+    await createModifier({ productId: latte.id, name: 'Ekstra Shot', priceDelta: 10 });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, quantity: 1 }] });
+
+    expect(res.body.order.items[0].unitPrice).toBe('65');
+    expect(res.body.order.items[0].modifiers).toEqual([]);
+  });
+
+  test('boy VE modifier ayni anda secilebilir, fiyatlar ustuste eklenir', async () => {
+    const { coffee, latte, token } = await setupCafe();
+    const buyuk = await createVariant({ productId: latte.id, name: 'Buyuk', price: 85 });
+    const extraShot = await createModifier({
+      productId: latte.id,
+      name: 'Ekstra Shot',
+      priceDelta: 10,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        paymentMethod: 'CASH',
+        items: [{ productId: latte.id, variantId: buyuk.id, modifierIds: [extraShot.id], quantity: 1 }],
+      });
+
+    expect(res.body.order.items[0].unitPrice).toBe('95'); // 85 (Buyuk) + 10 (Ekstra Shot)
+  });
+
+  test('modifier iceren siparis iptal edilince malzemesi de geri eklenir', async () => {
+    const { coffee, latte, token } = await setupCafe();
+    const extraShot = await createModifier({
+      productId: latte.id,
+      name: 'Ekstra Shot',
+      priceDelta: 10,
+      recipe: [{ ingredientId: coffee.id, usageAmount: 18 }],
+    });
+
+    const created = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, modifierIds: [extraShot.id], quantity: 1 }] });
+
+    await request(app)
+      .patch(`/orders/${created.body.order.id}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ status: 'CANCELLED' });
+
+    const updatedCoffee = await prisma.ingredient.findUnique({ where: { id: coffee.id } });
+    expect(updatedCoffee.stockQuantity.toString()).toBe('100'); // tamamen geri geldi
+  });
+
+  test('baska urunun modifierId\'si verilirse 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+    const otherProduct = await createProductWithRecipe({ name: 'Cheesecake', price: 90 });
+    const modifierOfOther = await createModifier({ productId: otherProduct.id, name: 'Ekstra Krema', priceDelta: 8 });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, modifierIds: [modifierOfOther.id], quantity: 1 }] });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('olmayan modifierId ile 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, modifierIds: [999999], quantity: 1 }] });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('modifierIds dizi degilse 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentMethod: 'CASH', items: [{ productId: latte.id, modifierIds: 'ekstra-shot', quantity: 1 }] });
 
     expect(res.status).toBe(400);
   });

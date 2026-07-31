@@ -10,7 +10,13 @@ const { isValidPositiveInt } = require('../utils/validation');
 // items.product.name'i eklememizin sebebi: mutfak ekraninin "ne hazirlanacak"
 // diye sadece productId degil, urun adini da gormesi gerekiyor.
 const ORDER_DETAIL_INCLUDE = {
-  items: { include: { product: { select: { name: true } }, variant: { select: { name: true } } } },
+  items: {
+    include: {
+      product: { select: { name: true } },
+      variant: { select: { name: true } },
+      modifiers: { include: { modifier: { select: { name: true } } } },
+    },
+  },
   invoice: true,
 };
 
@@ -60,6 +66,11 @@ function validateOrderPayload(body) {
     if (item.variantId !== undefined && item.variantId !== null && !isValidPositiveInt(item.variantId)) {
       throw new AppError('variantId gecerli bir pozitif tam sayi olmali.', 400);
     }
+    if (item.modifierIds !== undefined) {
+      if (!Array.isArray(item.modifierIds) || item.modifierIds.some((id) => !isValidPositiveInt(id))) {
+        throw new AppError('modifierIds pozitif tam sayilardan olusan bir dizi olmali.', 400);
+      }
+    }
   }
 }
 
@@ -89,13 +100,18 @@ const createOrder = asyncHandler(async (req, res) => {
     }
   }
 
-  // 2) Urunleri, receteleriyle (Product_Ingredients / BOM) VE varyantlariyla
-  // (boy secenekleri, kendi fiyati/receteleri) birlikte cekiyoruz. Sadece
-  // isActive=true urunlere siparis verilebilir.
+  // 2) Urunleri, receteleriyle (Product_Ingredients / BOM), varyantlariyla
+  // (boy secenekleri, kendi fiyati/receteleri) VE modifier'lariyla (ekstralar,
+  // kendi fiyat eki/receteleri) birlikte cekiyoruz. Sadece isActive=true
+  // urunlere siparis verilebilir.
   const productIds = [...new Set(items.map((i) => i.productId))];
   const products = await prisma.product.findMany({
     where: { id: { in: productIds }, isActive: true },
-    include: { ingredients: true, variants: { include: { ingredients: true } } },
+    include: {
+      ingredients: true,
+      variants: { include: { ingredients: true } },
+      modifiers: { include: { ingredients: true } },
+    },
   });
 
   if (products.length !== productIds.length) {
@@ -105,31 +121,47 @@ const createOrder = asyncHandler(async (req, res) => {
   }
   const productMap = new Map(products.map((p) => [p.id, p]));
   const variantMap = new Map(products.flatMap((p) => p.variants).map((v) => [v.id, v]));
+  const modifierMap = new Map(products.flatMap((p) => p.modifiers).map((m) => [m.id, m]));
 
-  // variantId verilmisse, gercekten belirtilen urune ait olmali - aksi halde
-  // biri Latte'nin productId'siyle Americano'nun variantId'sini gonderip
-  // yanlis fiyat/recete kullanilmasina sebep olabilir.
+  // variantId/modifierIds verilmisse, gercekten belirtilen urune ait olmali -
+  // aksi halde biri Latte'nin productId'siyle Americano'nun variantId'sini
+  // gonderip yanlis fiyat/recete kullanilmasina sebep olabilir.
   for (const item of items) {
-    if (item.variantId == null) continue;
-    const variant = variantMap.get(item.variantId);
-    if (!variant || variant.productId !== item.productId) {
-      throw new AppError(`Gecersiz variantId: ${item.variantId}`, 400);
+    if (item.variantId != null) {
+      const variant = variantMap.get(item.variantId);
+      if (!variant || variant.productId !== item.productId) {
+        throw new AppError(`Gecersiz variantId: ${item.variantId}`, 400);
+      }
+    }
+    for (const modifierId of item.modifierIds ?? []) {
+      const modifier = modifierMap.get(modifierId);
+      if (!modifier || modifier.productId !== item.productId) {
+        throw new AppError(`Gecersiz modifierId: ${modifierId}`, 400);
+      }
     }
   }
 
-  // 3) Fiyati SU ANKI urun/varyant fiyatindan "anlik goruntu" (snapshot) olarak
-  // aliyoruz. Ileride fiyat degisirse bile bu siparisin gecmis kaydi degismez.
-  // isStaffOrder=true ise (personel tuketimi) fiyat 0 olarak kaydedilir; stok
-  // dususu ve mutfak akisi normal siparisten farksiz calisir, sadece gelire
-  // yansimaz - ayri bir alan/rapor gerekmeden totalAmount kendiliginden 0 cikar.
+  // 3) Fiyati SU ANKI urun/varyant fiyati + secilen modifier'larin fiyat
+  // eklerinden "anlik goruntu" (snapshot) olarak aliyoruz. Ileride fiyat
+  // degisirse bile bu siparisin gecmis kaydi degismez. isStaffOrder=true ise
+  // (personel tuketimi) fiyat 0 olarak kaydedilir; stok dususu ve mutfak
+  // akisi normal siparisten farksiz calisir, sadece gelire yansimaz - ayri
+  // bir alan/rapor gerekmeden totalAmount kendiliginden 0 cikar.
   const orderItemsInput = items.map((item) => {
     const product = productMap.get(item.productId);
     const variant = item.variantId ? variantMap.get(item.variantId) : null;
+    const modifierIds = item.modifierIds ?? [];
+    const basePrice = variant ? variant.price : product.price;
+    const modifiersTotal = modifierIds.reduce(
+      (sum, id) => sum.plus(new Prisma.Decimal(modifierMap.get(id).priceDelta)),
+      new Prisma.Decimal(0)
+    );
     return {
       productId: product.id,
       variantId: variant ? variant.id : null,
+      modifierIds,
       quantity: item.quantity,
-      unitPrice: isStaffOrder ? new Prisma.Decimal(0) : variant ? variant.price : product.price,
+      unitPrice: isStaffOrder ? new Prisma.Decimal(0) : new Prisma.Decimal(basePrice).plus(modifiersTotal),
     };
   });
 
@@ -148,7 +180,7 @@ const createOrder = asyncHandler(async (req, res) => {
   // 4) Siparisteki tum kalemler icin gereken toplam malzeme miktarini
   // (ingredientId -> toplam miktar) tek bir haritada topluyoruz. Ayni malzeme
   // birden fazla urunde geciyorsa tek bir stok dususu yapmamiz gerekir.
-  const requiredByIngredient = aggregateIngredientUsage(items, productMap, variantMap);
+  const requiredByIngredient = aggregateIngredientUsage(items, productMap, variantMap, modifierMap);
 
   // Deadlock riskini azaltmak icin malzemeleri her zaman ayni sirada
   // (id'ye gore artan) guncelliyoruz.
@@ -178,9 +210,30 @@ const createOrder = asyncHandler(async (req, res) => {
         throw err;
       }
 
-      await tx.orderItem.createMany({
-        data: orderItemsInput.map((oi) => ({ ...oi, orderId: createdOrder.id })),
-      });
+      // createMany kullanmiyoruz cunku her kalemin id'sine ihtiyacimiz var
+      // (asagida OrderItemModifier satirlarini o id'ye baglamak icin) -
+      // createMany bunu geri dondurmez.
+      for (const oi of orderItemsInput) {
+        const createdItem = await tx.orderItem.create({
+          data: {
+            orderId: createdOrder.id,
+            productId: oi.productId,
+            variantId: oi.variantId,
+            quantity: oi.quantity,
+            unitPrice: oi.unitPrice,
+          },
+        });
+
+        if (oi.modifierIds.length > 0) {
+          await tx.orderItemModifier.createMany({
+            data: oi.modifierIds.map((modifierId) => ({
+              orderItemId: createdItem.id,
+              modifierId,
+              priceDelta: modifierMap.get(modifierId).priceDelta,
+            })),
+          });
+        }
+      }
 
       for (const ingredientId of ingredientIds) {
         const amount = requiredByIngredient.get(ingredientId);
@@ -251,7 +304,7 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
 
   const existingOrder = await prisma.order.findUnique({
     where: { id: orderId },
-    include: { items: true },
+    include: { items: { include: { modifiers: true } } },
   });
   if (!existingOrder) {
     throw new AppError('Siparis bulunamadi.', 404);
@@ -288,12 +341,25 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
       const productIds = [...new Set(existingOrder.items.map((i) => i.productId))];
       const products = await tx.product.findMany({
         where: { id: { in: productIds } },
-        include: { ingredients: true, variants: { include: { ingredients: true } } },
+        include: {
+          ingredients: true,
+          variants: { include: { ingredients: true } },
+          modifiers: { include: { ingredients: true } },
+        },
       });
       const productMap = new Map(products.map((p) => [p.id, p]));
       const variantMap = new Map(products.flatMap((p) => p.variants).map((v) => [v.id, v]));
+      const modifierMap = new Map(products.flatMap((p) => p.modifiers).map((m) => [m.id, m]));
 
-      const restoredByIngredient = aggregateIngredientUsage(existingOrder.items, productMap, variantMap);
+      // existingOrder.items DB'den geldigi icin modifierIds degil, iliski
+      // tablosu uzerinden 'modifiers' (OrderItemModifier[]) tasiyor -
+      // aggregateIngredientUsage'in bekledigi sekle (modifierIds dizisi)
+      // ceviriyoruz.
+      const itemsForRestore = existingOrder.items.map((item) => ({
+        ...item,
+        modifierIds: item.modifiers.map((m) => m.modifierId),
+      }));
+      const restoredByIngredient = aggregateIngredientUsage(itemsForRestore, productMap, variantMap, modifierMap);
       const ingredientIds = [...restoredByIngredient.keys()].sort((a, b) => a - b);
 
       for (const ingredientId of ingredientIds) {

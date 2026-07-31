@@ -7,8 +7,11 @@ const prisma = require('../../src/lib/prisma');
 async function resetDatabase() {
   await prisma.stockTransaction.deleteMany();
   await prisma.invoice.deleteMany();
+  await prisma.orderItemModifier.deleteMany();
   await prisma.orderItem.deleteMany();
   await prisma.order.deleteMany();
+  await prisma.modifierIngredient.deleteMany();
+  await prisma.modifier.deleteMany();
   await prisma.productVariantIngredient.deleteMany();
   await prisma.productVariant.deleteMany();
   await prisma.productIngredient.deleteMany();

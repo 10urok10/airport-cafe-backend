@@ -57,6 +57,7 @@ model Product {
   ingredients ProductIngredient[]
   orderItems  OrderItem[]
   variants    ProductVariant[]
+  modifiers   Modifier[]
 
   @@map("products")
 }
@@ -91,6 +92,37 @@ model ProductVariantIngredient {
   @@map("product_variant_ingredients")
 }
 
+// Bir urune eklenebilecek "ekstra" (orn. "Ekstra Shot", "Yulaf Sutu"). Boydan
+// (ProductVariant) farki: TEKIL secim degil, bir siparis kaleminde ayni anda
+// birden fazla modifier secilebilir (Ekstra Shot + Yulaf Sutu gibi). Her biri
+// kendi fiyat ekini (priceDelta) ve kendi malzeme etkisini (ModifierIngredient)
+// tasir - urunun/varyantin kendi recetesine EKLENIR, onun yerine gecmez.
+model Modifier {
+  id         Int     @id @default(autoincrement())
+  productId  Int     @map("product_id")
+  name       String
+  priceDelta Decimal @db.Decimal(10, 2) @map("price_delta")
+
+  product     Product              @relation(fields: [productId], references: [id])
+  ingredients ModifierIngredient[]
+  orderItemModifiers OrderItemModifier[]
+
+  @@unique([productId, name])
+  @@map("modifiers")
+}
+
+model ModifierIngredient {
+  modifierId   Int     @map("modifier_id")
+  ingredientId Int     @map("ingredient_id")
+  usageAmount  Decimal @db.Decimal(10, 3) @map("usage_amount")
+
+  modifier   Modifier   @relation(fields: [modifierId], references: [id])
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+
+  @@id([modifierId, ingredientId])
+  @@map("modifier_ingredients")
+}
+
 model Ingredient {
   id                Int     @id @default(autoincrement())
   name              String  @unique
@@ -101,6 +133,7 @@ model Ingredient {
 
   productLinks      ProductIngredient[]
   variantLinks      ProductVariantIngredient[]
+  modifierLinks     ModifierIngredient[]
   stockTransactions StockTransaction[]
 
   @@map("ingredients")
@@ -142,13 +175,30 @@ model OrderItem {
   quantity  Int
   unitPrice Decimal @db.Decimal(10, 2) @map("unit_price")
 
-  order   Order           @relation(fields: [orderId], references: [id])
-  product Product         @relation(fields: [productId], references: [id])
-  variant ProductVariant? @relation(fields: [variantId], references: [id])
+  order   Order               @relation(fields: [orderId], references: [id])
+  product Product             @relation(fields: [productId], references: [id])
+  variant ProductVariant?     @relation(fields: [variantId], references: [id])
+  modifiers OrderItemModifier[]
 
   @@index([orderId])
   @@index([productId])
   @@map("order_items")
+}
+
+// Bir siparis kaleminde secilen modifier'lari tutar (coktan coga baglanti,
+// bir kalemde birden fazla modifier olabilir). priceDelta burada AYRICA
+// saklanir (anlik goruntu) - Modifier.priceDelta ileride degisirse gecmis
+// siparislerin tutari degismesin diye, tipki OrderItem.unitPrice gibi.
+model OrderItemModifier {
+  orderItemId Int     @map("order_item_id")
+  modifierId  Int     @map("modifier_id")
+  priceDelta  Decimal @db.Decimal(10, 2) @map("price_delta")
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id])
+  modifier  Modifier  @relation(fields: [modifierId], references: [id])
+
+  @@id([orderItemId, modifierId])
+  @@map("order_item_modifiers")
 }
 
 model Invoice {
