@@ -35,6 +35,7 @@ const createProduct = asyncHandler(async (req, res) => {
 const PRODUCT_INCLUDE = {
   ingredients: { include: { ingredient: true } },
   variants: { include: { ingredients: { include: { ingredient: true } } }, orderBy: { price: 'asc' } },
+  extraOptions: { include: { extra: true }, orderBy: { extra: { name: 'asc' } } },
 };
 
 const listProducts = asyncHandler(async (req, res) => {
@@ -352,6 +353,79 @@ const removeVariantIngredient = asyncHandler(async (req, res) => {
   return res.status(204).send();
 });
 
+// Bir urune ("Americano") hangi ekstra urunun ("Ekstra Shot") siparis
+// ekraninda birlikte sunulacagini isaretler - stok/BOM'a hic dokunmaz,
+// sadece katalog eslesmesi. extraId'nin gercekten "Ekstralar"
+// kategorisinde bir urun olmasi zorunlu tutuluyor - rastgele herhangi bir
+// urunu "ekstra" gibi baglamak kavram karisikligina yol acardi.
+const addExtraOption = asyncHandler(async (req, res) => {
+  const productId = Number(req.params.id);
+  const { extraId } = req.body;
+
+  if (!isValidPositiveInt(productId)) {
+    throw new AppError('Gecerli bir product id gerekli.', 400);
+  }
+  if (!isValidPositiveInt(extraId)) {
+    throw new AppError('Gecerli bir extraId gerekli.', 400);
+  }
+  if (productId === extraId) {
+    throw new AppError('Bir urun kendi kendisinin ekstrasi olamaz.', 400);
+  }
+
+  const [product, extra] = await Promise.all([
+    prisma.product.findUnique({ where: { id: productId } }),
+    prisma.product.findUnique({ where: { id: extraId } }),
+  ]);
+  if (!product) {
+    throw new AppError('Urun bulunamadi.', 404);
+  }
+  if (!extra) {
+    throw new AppError('Ekstra urun bulunamadi.', 404);
+  }
+  if (extra.category !== 'Ekstralar') {
+    throw new AppError('Sadece "Ekstralar" kategorisindeki urunler ekstra olarak baglanabilir.', 400);
+  }
+
+  try {
+    const extraOption = await prisma.productExtra.create({
+      data: { productId, extraId },
+      include: { extra: true },
+    });
+    return res.status(201).json({ extraOption });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      throw new AppError('Bu ekstra zaten bu urune baglanmis.', 400);
+    }
+    throw err;
+  }
+});
+
+// Eslesmeyi kaldirir. product_extras tablosunu hicbir siparis referans
+// almadigi icin (bkz. schema.prisma) burada asla bir FK kisiti (P2003) ile
+// karsilasilmaz - eslesme, gecmiste kac kez siparis edilmis olursa olsun
+// her zaman kisitlamasiz silinebilir.
+const removeExtraOption = asyncHandler(async (req, res) => {
+  const productId = Number(req.params.id);
+  const extraId = Number(req.params.extraId);
+
+  if (!isValidPositiveInt(productId) || !isValidPositiveInt(extraId)) {
+    throw new AppError('Gecerli bir product id ve extraId gerekli.', 400);
+  }
+
+  try {
+    await prisma.productExtra.delete({
+      where: { productId_extraId: { productId, extraId } },
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new AppError('Bu urun icin boyle bir ekstra eslesmesi bulunamadi.', 404);
+    }
+    throw err;
+  }
+
+  return res.status(204).send();
+});
+
 module.exports = {
   createProduct,
   listProducts,
@@ -364,4 +438,6 @@ module.exports = {
   deleteVariant,
   upsertVariantIngredient,
   removeVariantIngredient,
+  addExtraOption,
+  removeExtraOption,
 };

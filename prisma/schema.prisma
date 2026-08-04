@@ -58,7 +58,31 @@ model Product {
   orderItems  OrderItem[]
   variants    ProductVariant[]
 
+  // "Bu urune hangi ekstralar eklenebilir" katalog bilgisi - siparise ait
+  // bir kayit degil, sadece siparis ekraninda hangi seceneklerin sunulacagini
+  // belirler. Bu yuzden ProductExtra satirlarini hicbir siparis referans
+  // almaz ve istenildigi an kisitlamasiz silinebilir (bkz. ProductExtra).
+  extraOptions     ProductExtra[] @relation("ProductExtraOptions")
+  linkedAsExtraFor ProductExtra[] @relation("ExtraLinkedToProduct")
+
   @@map("products")
+}
+
+// Bir Product'in ("Americano" gibi) siparis ekraninda hangi ekstra
+// Product'larla ("Ekstra Shot" gibi) birlikte sunulacagini tanimlayan
+// katalog eslesmesi. Bilerek hicbir siparis/OrderItem bu tabloyu referans
+// almiyor - boylece bir eslesme gecmis siparislerde kullanilmis olsa bile
+// (kullanilan asil Product/OrderItem satirlari degismedigi icin) bu satir
+// FK kisitlamasi olmadan her zaman silinebilir.
+model ProductExtra {
+  productId Int @map("product_id")
+  extraId   Int @map("extra_id")
+
+  product Product @relation("ProductExtraOptions", fields: [productId], references: [id], onDelete: Cascade)
+  extra   Product @relation("ExtraLinkedToProduct", fields: [extraId], references: [id], onDelete: Cascade)
+
+  @@id([productId, extraId])
+  @@map("product_extras")
 }
 
 // Bir urunun "Orta"/"Buyuk" gibi boy secenekleri. Ayri bir Product satiri

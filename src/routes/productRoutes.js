@@ -12,6 +12,8 @@ const {
   deleteVariant,
   upsertVariantIngredient,
   removeVariantIngredient,
+  addExtraOption,
+  removeExtraOption,
 } = require('../controllers/productController');
 const authMiddleware = require('../middlewares/authMiddleware');
 const requireRole = require('../middlewares/requireRole');
@@ -39,5 +41,8 @@ router.delete(
   requireRole(Role.ADMIN),
   removeVariantIngredient
 );
+
+router.post('/:id/extras', authMiddleware, requireRole(Role.ADMIN), addExtraOption);
+router.delete('/:id/extras/:extraId', authMiddleware, requireRole(Role.ADMIN), removeExtraOption);
 
 module.exports = router;

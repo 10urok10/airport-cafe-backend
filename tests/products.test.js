@@ -3,7 +3,13 @@ const { Role } = require('@prisma/client');
 const app = require('../src/app');
 const prisma = require('../src/lib/prisma');
 const { useCleanDatabase } = require('./helpers/lifecycle');
-const { createUser, createIngredient, createProductWithRecipe, createVariant } = require('./helpers/fixtures');
+const {
+  createUser,
+  createIngredient,
+  createProductWithRecipe,
+  createVariant,
+  createOrderWithInvoice,
+} = require('./helpers/fixtures');
 
 useCleanDatabase();
 
@@ -552,5 +558,170 @@ describe('DELETE /products/:id/variants/:variantId/ingredients/:ingredientId', (
       where: { variantId: variant.id, ingredientId: coffee.id },
     });
     expect(count).toBe(0);
+  });
+});
+
+describe('POST /products/:id/extras', () => {
+  test('ADMIN, "Ekstralar" kategorisindeki bir urunu baglayabilir', async () => {
+    const token = await loginAs(Role.ADMIN, '2033');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+
+    const res = await request(app)
+      .post(`/products/${americano.id}/extras`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ extraId: shot.id });
+
+    expect(res.status).toBe(201);
+    expect(res.body.extraOption.extra).toMatchObject({ id: shot.id, name: 'Ekstra Shot' });
+  });
+
+  test('"Ekstralar" disinda bir kategorideki urun baglanamaz, 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2034');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const latte = await createProductWithRecipe({ name: 'Latte', price: 65, category: 'Hot Drinks' });
+
+    const res = await request(app)
+      .post(`/products/${americano.id}/extras`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ extraId: latte.id });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('bir urun kendi kendisinin ekstrasi olamaz, 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2035');
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+
+    const res = await request(app)
+      .post(`/products/${shot.id}/extras`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ extraId: shot.id });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('ayni eslesme ikinci kez eklenmeye calisilirsa 400 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2036');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+    await prisma.productExtra.create({ data: { productId: americano.id, extraId: shot.id } });
+
+    const res = await request(app)
+      .post(`/products/${americano.id}/extras`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ extraId: shot.id });
+
+    expect(res.status).toBe(400);
+  });
+
+  test('BARISTA 403 alir', async () => {
+    const token = await loginAs(Role.BARISTA, '2037');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+
+    const res = await request(app)
+      .post(`/products/${americano.id}/extras`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ extraId: shot.id });
+
+    expect(res.status).toBe(403);
+  });
+
+  test('olmayan extraId icin 404 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2038');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+
+    const res = await request(app)
+      .post(`/products/${americano.id}/extras`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ extraId: 999999 });
+
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('GET /products - extraOptions', () => {
+  test('baglanan ekstralar urun yanitinda gorunur', async () => {
+    const token = await loginAs(Role.BARISTA, '2039');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+    await prisma.productExtra.create({ data: { productId: americano.id, extraId: shot.id } });
+
+    const res = await request(app).get(`/products/${americano.id}`).set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.product.extraOptions).toHaveLength(1);
+    expect(res.body.product.extraOptions[0].extra.name).toBe('Ekstra Shot');
+  });
+});
+
+describe('DELETE /products/:id/extras/:extraId', () => {
+  test('ADMIN eslesmeyi kaldirabilir', async () => {
+    const token = await loginAs(Role.ADMIN, '2040');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+    await prisma.productExtra.create({ data: { productId: americano.id, extraId: shot.id } });
+
+    const res = await request(app)
+      .delete(`/products/${americano.id}/extras/${shot.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(204);
+    const count = await prisma.productExtra.count({ where: { productId: americano.id, extraId: shot.id } });
+    expect(count).toBe(0);
+  });
+
+  // Kullanicinin acikca istedigi garanti: bir eslesme, baglandigi urunler
+  // gecmiste bir siparise konu olmus olsa bile FK kisiti olmadan her zaman
+  // silinebilmeli. order_items dogrudan product_id'ye bagli, product_extras'a
+  // hic degil - bu yuzden burada asla P2003 ile karsilasilmamali.
+  test('eslesme, urunler daha once siparis edilmis olsa bile kisitlamasiz silinebilir', async () => {
+    const token = await loginAs(Role.ADMIN, '2041');
+    const admin = await createUser({ name: 'Extras Admin', role: Role.ADMIN, pin: '2041b' });
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+    await prisma.productExtra.create({ data: { productId: americano.id, extraId: shot.id } });
+
+    await createOrderWithInvoice({
+      createdById: admin.id,
+      status: 'COMPLETED',
+      totalAmount: 65,
+      items: [
+        { productId: americano.id, quantity: 1, unitPrice: 55 },
+        { productId: shot.id, quantity: 1, unitPrice: 10 },
+      ],
+    });
+
+    const res = await request(app)
+      .delete(`/products/${americano.id}/extras/${shot.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(204);
+  });
+
+  test('olmayan eslesme icin 404 doner', async () => {
+    const token = await loginAs(Role.ADMIN, '2042');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+
+    const res = await request(app)
+      .delete(`/products/${americano.id}/extras/${shot.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(404);
+  });
+
+  test('BARISTA 403 alir', async () => {
+    const token = await loginAs(Role.BARISTA, '2043');
+    const americano = await createProductWithRecipe({ name: 'Americano', price: 55 });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+    await prisma.productExtra.create({ data: { productId: americano.id, extraId: shot.id } });
+
+    const res = await request(app)
+      .delete(`/products/${americano.id}/extras/${shot.id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(403);
   });
 });
