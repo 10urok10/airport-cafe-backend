@@ -10,7 +10,14 @@ const { isValidPositiveInt } = require('../utils/validation');
 // items.product.name'i eklememizin sebebi: mutfak ekraninin "ne hazirlanacak"
 // diye sadece productId degil, urun adini da gormesi gerekiyor.
 const ORDER_DETAIL_INCLUDE = {
-  items: { include: { product: { select: { name: true } }, variant: { select: { name: true } } } },
+  items: {
+    include: {
+      product: { select: { name: true } },
+      variant: { select: { name: true } },
+      linkedToProduct: { select: { name: true } },
+      linkedToVariant: { select: { name: true } },
+    },
+  },
   invoice: true,
 };
 
@@ -59,6 +66,23 @@ function validateOrderPayload(body) {
     }
     if (item.variantId !== undefined && item.variantId !== null && !isValidPositiveInt(item.variantId)) {
       throw new AppError('variantId gecerli bir pozitif tam sayi olmali.', 400);
+    }
+    // Bu ikisi sadece goruntuleme amaclidir (bkz. orderItemsInput yorumu) -
+    // yine de tip hatalarinin Prisma katmanina sizip 500'e donusmesini
+    // engellemek icin en basta kontrol ediyoruz.
+    if (
+      item.linkedToProductId !== undefined &&
+      item.linkedToProductId !== null &&
+      !isValidPositiveInt(item.linkedToProductId)
+    ) {
+      throw new AppError('linkedToProductId gecerli bir pozitif tam sayi olmali.', 400);
+    }
+    if (
+      item.linkedToVariantId !== undefined &&
+      item.linkedToVariantId !== null &&
+      !isValidPositiveInt(item.linkedToVariantId)
+    ) {
+      throw new AppError('linkedToVariantId gecerli bir pozitif tam sayi olmali.', 400);
     }
   }
 }
@@ -122,14 +146,32 @@ const createOrder = asyncHandler(async (req, res) => {
   // isStaffOrder=true ise (personel tuketimi) fiyat 0 olarak kaydedilir; stok
   // dususu ve mutfak akisi normal siparisten farksiz calisir, sadece gelire
   // yansimaz - ayri bir alan/rapor gerekmeden totalAmount kendiliginden 0 cikar.
+  //
+  // linkedToProductId/linkedToVariantId sadece goruntuleme icindir (mutfak
+  // ekraninda "Ekstra Shot - Americano icin", bkz. ProductExtra). Client eski
+  // veya tutarsiz bir deger gonderirse - orn. barista baz urunu sepetten
+  // ekstrayi eklendikten SONRA cikardiysa - bu satirlarin bu siparisin
+  // kendi kalemleriyle tutarli olup olmadigini kontrol edip degilse sessizce
+  // null'a dusuruyoruz; bu bir hata degil, sadece "icin" etiketi gorunmez.
+  const variantIdByProductId = new Map(items.map((i) => [i.productId, i.variantId ?? null]));
   const orderItemsInput = items.map((item) => {
     const product = productMap.get(item.productId);
     const variant = item.variantId ? variantMap.get(item.variantId) : null;
+    const linkedToProductId =
+      item.linkedToProductId && productIds.includes(item.linkedToProductId) ? item.linkedToProductId : null;
+    const linkedToVariantId =
+      linkedToProductId &&
+      item.linkedToVariantId &&
+      item.linkedToVariantId === variantIdByProductId.get(linkedToProductId)
+        ? item.linkedToVariantId
+        : null;
     return {
       productId: product.id,
       variantId: variant ? variant.id : null,
       quantity: item.quantity,
       unitPrice: isStaffOrder ? new Prisma.Decimal(0) : variant ? variant.price : product.price,
+      linkedToProductId,
+      linkedToVariantId,
     };
   });
 

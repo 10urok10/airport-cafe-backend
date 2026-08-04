@@ -64,6 +64,7 @@ model Product {
   // almaz ve istenildigi an kisitlamasiz silinebilir (bkz. ProductExtra).
   extraOptions     ProductExtra[] @relation("ProductExtraOptions")
   linkedAsExtraFor ProductExtra[] @relation("ExtraLinkedToProduct")
+  linkedOrderItems OrderItem[]    @relation("OrderItemLinkedToProduct")
 
   @@map("products")
 }
@@ -95,9 +96,10 @@ model ProductVariant {
   name      String
   price     Decimal @db.Decimal(10, 2)
 
-  product     Product                    @relation(fields: [productId], references: [id])
-  ingredients ProductVariantIngredient[]
-  orderItems  OrderItem[]
+  product          Product                    @relation(fields: [productId], references: [id])
+  ingredients      ProductVariantIngredient[]
+  orderItems       OrderItem[]
+  linkedOrderItems OrderItem[]                @relation("OrderItemLinkedToVariant")
 
   @@unique([productId, name])
   @@map("product_variants")
@@ -166,9 +168,20 @@ model OrderItem {
   quantity  Int
   unitPrice Decimal @db.Decimal(10, 2) @map("unit_price")
 
-  order   Order           @relation(fields: [orderId], references: [id])
-  product Product         @relation(fields: [productId], references: [id])
-  variant ProductVariant? @relation(fields: [variantId], references: [id])
+  // Bu kalemin, ayni siparisteki hangi "baz" urune bagli bir ekstra olarak
+  // eklendigini gosterir (bkz. ProductExtra katalog eslesmesi) - sadece
+  // goruntuleme icindir (mutfak ekraninda "Ekstra Shot - Americano icin"),
+  // fiyat/BOM/stok hesabini hic etkilemez. SET NULL: baz urun/varyant
+  // sonradan silinirse (bugun icin hicbir endpoint bunu yapmiyor ama ileride
+  // eklenebilir) sadece "icin" etiketi kaybolur, siparis kaydi bozulmaz.
+  linkedToProductId Int? @map("linked_to_product_id")
+  linkedToVariantId Int? @map("linked_to_variant_id")
+
+  order           Order           @relation(fields: [orderId], references: [id])
+  product         Product         @relation(fields: [productId], references: [id])
+  variant         ProductVariant? @relation(fields: [variantId], references: [id])
+  linkedToProduct Product?        @relation("OrderItemLinkedToProduct", fields: [linkedToProductId], references: [id], onDelete: SetNull)
+  linkedToVariant ProductVariant? @relation("OrderItemLinkedToVariant", fields: [linkedToVariantId], references: [id], onDelete: SetNull)
 
   @@index([orderId])
   @@index([productId])

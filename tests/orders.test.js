@@ -311,6 +311,92 @@ describe('POST /orders - urun varyantlari (boy secenekleri)', () => {
   });
 });
 
+describe('POST /orders - linkedToProductId/linkedToVariantId (mutfakta "X icin" etiketi)', () => {
+  test('bir kalem, ayni siparisteki baska bir urune bagli olarak eklenirse bu bilgi saklanir ve yanitta doner', async () => {
+    const { latte, token } = await setupCafe();
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        paymentMethod: 'CASH',
+        items: [
+          { productId: latte.id, quantity: 1 },
+          { productId: shot.id, quantity: 1, linkedToProductId: latte.id },
+        ],
+      });
+
+    expect(res.status).toBe(201);
+    const shotItem = res.body.order.items.find((i) => i.productId === shot.id);
+    expect(shotItem.linkedToProductId).toBe(latte.id);
+    expect(shotItem.linkedToProduct.name).toBe('Latte');
+  });
+
+  test('linkedToVariantId de dogru sekilde saklanir ve yanitta doner', async () => {
+    const { coffee, latte, token } = await setupCafe();
+    const buyuk = await createVariant({ productId: latte.id, name: 'Buyuk', price: 85, recipe: [{ ingredientId: coffee.id, usageAmount: 30 }] });
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        paymentMethod: 'CASH',
+        items: [
+          { productId: latte.id, variantId: buyuk.id, quantity: 1 },
+          { productId: shot.id, quantity: 1, linkedToProductId: latte.id, linkedToVariantId: buyuk.id },
+        ],
+      });
+
+    expect(res.status).toBe(201);
+    const shotItem = res.body.order.items.find((i) => i.productId === shot.id);
+    expect(shotItem.linkedToVariantId).toBe(buyuk.id);
+    expect(shotItem.linkedToVariant.name).toBe('Buyuk');
+  });
+
+  test('linkedToProductId bu siparisin kendi kalemlerinde yoksa sessizce null olur (hata degil)', async () => {
+    const { latte, token } = await setupCafe();
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+    const otherProduct = await createProductWithRecipe({ name: 'Cheesecake', price: 90 });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        paymentMethod: 'CASH',
+        items: [
+          { productId: latte.id, quantity: 1 },
+          // otherProduct bu siparisin bir kalemi degil - client'ta biri baz
+          // urunu ekstra eklendikten sonra sepetten cikarmis gibi bir durum.
+          { productId: shot.id, quantity: 1, linkedToProductId: otherProduct.id },
+        ],
+      });
+
+    expect(res.status).toBe(201);
+    const shotItem = res.body.order.items.find((i) => i.productId === shot.id);
+    expect(shotItem.linkedToProductId).toBeNull();
+  });
+
+  test('linkedToProductId sayi degilse 400 doner', async () => {
+    const { latte, token } = await setupCafe();
+    const shot = await createProductWithRecipe({ name: 'Ekstra Shot', price: 10, category: 'Ekstralar' });
+
+    const res = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        paymentMethod: 'CASH',
+        items: [
+          { productId: latte.id, quantity: 1 },
+          { productId: shot.id, quantity: 1, linkedToProductId: 'latte' },
+        ],
+      });
+
+    expect(res.status).toBe(400);
+  });
+});
+
 describe('GET /orders', () => {
   test('siparisleri en yeniden eskiye siralar', async () => {
     const { latte, token } = await setupCafe();
